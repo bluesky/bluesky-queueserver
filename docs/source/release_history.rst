@@ -13,6 +13,13 @@ Added
   ``qserver-clear-lock``. The parameter sets the prefix for the names of keys used by RE Manager
   in persistent storage and is used with both Redis and SQLite storage backends.
 
+- New ``re_metadata_update`` manager API endpoint that allows clients to update Run Engine metadata.
+  The keys that may be updated are controlled by the new ``permitted_re_metadata_update_keys``
+  configuration parameter (CLI parameter ``--permitted-re-metadata-update-keys``, environment variable
+  ``QSERVER_PERMITTED_RE_METADATA_UPDATE_KEYS``). Updating metadata is not permitted by default.
+
+- New CLI command ``qserver re metadata update`` for updating Run Engine metadata.
+
 Deprecated
 ----------
 

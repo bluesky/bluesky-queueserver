@@ -20,6 +20,8 @@ Added
 
 - New CLI command ``qserver re metadata update`` for updating Run Engine metadata.
 
+- ``config_get`` API returns the lists of permitted RE metadata keys for reading and updating.
+
 Deprecated
 ----------
 

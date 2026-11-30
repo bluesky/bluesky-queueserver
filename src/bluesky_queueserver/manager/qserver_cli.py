@@ -1518,8 +1518,8 @@ def qserver_clear_lock():
         "--redis-name-prefix",
         dest="redis_name_prefix",
         type=str,
-        default="qs_default",
-        help="The prefix for the names of Redis keys used by RE Manager (default: %(default)s). ",
+        default=None,
+        help="DEPRECATED: the parameter will be removed in future releases. Use '--storage-name-prefix' instead.",
     )
 
     parser.add_argument(
@@ -1540,7 +1540,32 @@ def qserver_clear_lock():
         "If not set, the default database in the OS-specific user state directory is used.",
     )
 
+    parser.add_argument(
+        "--storage-name-prefix",
+        dest="storage_name_prefix",
+        type=str,
+        default=None,
+        help="The prefix for the names of keys used by RE Manager in persistent storage (Redis or SQLite) "
+        "(default: 'qs_default').",
+    )
+
     args = parser.parse_args()
+
+    name_prefix = args.storage_name_prefix
+    if args.redis_name_prefix is not None:
+        if name_prefix is None:
+            logger.warning(
+                "CLI parameter '--redis-name-prefix' is deprecated and will be removed "
+                "in future releases. Use '--storage-name-prefix' instead."
+            )
+            name_prefix = args.redis_name_prefix
+        else:
+            logger.warning(
+                "CLI parameter '--redis-name-prefix' is deprecated and ignored, because "
+                "'--storage-name-prefix' is set."
+            )
+    if name_prefix is None:
+        name_prefix = "qs_default"
 
     exit_code = 0
 
@@ -1553,7 +1578,7 @@ def qserver_clear_lock():
                 sqlite_path = os.path.abspath(os.path.expanduser(sqlite_path))
             pq = PlanQueueOperations(
                 storage_backend=args.storage_backend,
-                name_prefix=args.redis_name_prefix,
+                name_prefix=name_prefix,
                 redis_host=args.redis_addr,
                 sqlite_path=sqlite_path,
             )

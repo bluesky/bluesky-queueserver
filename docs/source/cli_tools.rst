@@ -215,6 +215,8 @@ Other Configuration Parameters
                           [--user-group-permissions USER_GROUP_PERMISSIONS_PATH]
                           [--user-group-permissions-reload {NEVER,ON_REQUEST,ON_STARTUP}]
                           [--redis-addr REDIS_ADDR] [--redis-name-prefix REDIS_NAME_PREFIX]
+                          [--storage-backend {redis,sqlite}] [--sqlite-path SQLITE_PATH]
+                          [--storage-name-prefix STORAGE_NAME_PREFIX]
                           [--use-ipython-kernel {ON,OFF}] [--ipython-dir IPYTHON_DIR]
                           [--ipython-matplotlib IPYTHON_MATPLOTLIB]
                           [--ipython-kernel-ip IPYTHON_KERNEL_IP]
@@ -333,7 +335,19 @@ Other Configuration Parameters
                       The address of Redis server, e.g. 'localhost', '127.0.0.1',
                       'localhost:6379', 'localhost:6379/0'.(default: localhost).
     --redis-name-prefix REDIS_NAME_PREFIX
-                      The prefix for the names of Redis keys used by RE Manager (default:
+                      DEPRECATED: the parameter will be removed in future releases. Use '--
+                      storage-name-prefix' instead.
+    --storage-backend {redis,sqlite}
+                      Persistent storage backend used by RE Manager (default: redis).
+    --sqlite-path SQLITE_PATH
+                      Path to SQLite database file used as persistent storage if '--storage-
+                      backend=sqlite'. The file is created if it does not exist. If not set,
+                      the database is created in the OS-specific user state directory. Keys
+                      are prefixed with '--storage-name-prefix'.
+    --storage-name-prefix STORAGE_NAME_PREFIX
+                      The prefix for the names of keys used by RE Manager in persistent
+                      storage (Redis or SQLite). The prefix allows multiple instances of RE
+                      Manager to share the same Redis server or SQLite database (default:
                       qs_default).
     --permitted-re-metadata-keys PERMITTED_RE_METADATA_KEYS [PERMITTED_RE_METADATA_KEYS ...]
                       A list of permitted RE metadata keys. Keys are configured in the form
@@ -862,26 +876,31 @@ to 0MQ socket by default. Publishing can be enabled by starting RE Manager with 
 qserver-clear-lock
 ------------------
 
-``qserver-clear-lock`` allows to clear RE Manager lock stored in Redis. The manager lock
-is not cleared by restarting the manager: it must be explicitly cleared using
-a valid lock key (used to lock the manager) or an emergency lock key (optional).
+``qserver-clear-lock`` allows to clear RE Manager lock stored in persistent storage (Redis
+or SQLite). The manager lock is not cleared by restarting the manager: it must be explicitly
+cleared using a valid lock key (used to lock the manager) or an emergency lock key (optional).
 If the key is lost and the emergency lock key is not set or known, then the lock
 could be cleared by running ``qserver-clear-lock`` and restarting RE Manager application
-or service. The utility needs access to Redis server used by RE Manager. If Redis
-address is different from default, the correct address must be passed using the parameter
-``--redis-addr``.
+or service. The utility needs access to Redis server or SQLite database used by RE Manager.
+If Redis address is different from default, the correct address must be passed using the parameter
+``--redis-addr``. If RE Manager is using a custom name prefix, the prefix must be passed
+using the parameter ``--storage-name-prefix`` (the parameter ``--redis-name-prefix`` is deprecated).
 
 .. code-block::
 
   qserver-clear-lock -h
   usage: qserver-clear-lock [-h] [--redis-addr REDIS_ADDR]
                             [--redis-name-prefix REDIS_NAME_PREFIX]
+                            [--storage-backend {redis,sqlite}] [--sqlite-path SQLITE_PATH]
+                            [--storage-name-prefix STORAGE_NAME_PREFIX]
 
   Bluesky-QServer: Clear RE Manager lock.
-  bluesky-queueserver version 0.0.23
+  bluesky-queueserver version 0.0.27
 
   Recover locked RE Manager if the lock key is lost. The utility requires access to Redis
-  used by RE Manager. Provide the address of Redis service using '--redis-addr' parameter.
+  or SQLite database used by RE Manager. Select the storage backend using '--storage-backend'
+  and provide the address of Redis service using '--redis-addr' parameter or the path
+  to SQLite database using '--sqlite-path' parameter.
   Restart the RE Manager service after clearing the lock.
 
   options:
@@ -890,8 +909,17 @@ address is different from default, the correct address must be passed using the 
                       The address of Redis server, e.g. 'localhost', '127.0.0.1',
                       'localhost:6379', 'localhost:6379/0'(default: localhost).
     --redis-name-prefix REDIS_NAME_PREFIX
-                      The prefix for the names of Redis keys used by RE Manager (default:
-                      qs_default).
+                      DEPRECATED: the parameter will be removed in future releases. Use '--
+                      storage-name-prefix' instead.
+    --storage-backend {redis,sqlite}
+                      Persistent storage backend used by RE Manager (default: redis).
+    --sqlite-path SQLITE_PATH
+                      Path to SQLite database file used by RE Manager if '--storage-
+                      backend=sqlite'. If not set, the default database in the OS-specific
+                      user state directory is used.
+    --storage-name-prefix STORAGE_NAME_PREFIX
+                      The prefix for the names of keys used by RE Manager in persistent
+                      storage (Redis or SQLite) (default: 'qs_default').
 
 
 .. _qserver_console_cli:

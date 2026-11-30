@@ -38,7 +38,7 @@ from ..comms import (
     default_zmq_control_address,
 )
 from .common import (  # noqa: F401
-    _test_redis_name_prefix,
+    _test_storage_name_prefix,
     _user,
     _user_group,
     append_code_to_last_startup_file,
@@ -6254,7 +6254,7 @@ def test_zmq_api_re_metadata_09_filtered_by_nested_key(re_manager_cmd, tmp_path)
     assert wait_for_condition(time=5, condition=condition_environment_closed)
 
 
-_redis_json_dict_prefix = _test_redis_name_prefix + "_temp_dict_"
+_redis_json_dict_prefix = _test_storage_name_prefix + "_temp_dict_"
 
 @pytest.fixture()
 def redis_json_dict():

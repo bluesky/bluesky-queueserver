@@ -457,8 +457,8 @@ def start_manager():
         "--redis-name-prefix",
         dest="redis_name_prefix",
         type=str,
-        default="qs_default",
-        help="The prefix for the names of Redis keys used by RE Manager (default: %(default)s). ",
+        default=None,
+        help="DEPRECATED: the parameter will be removed in future releases. Use '--storage-name-prefix' instead.",
     )
 
     parser.add_argument(
@@ -477,7 +477,17 @@ def start_manager():
         default=None,
         help="Path to SQLite database file used as persistent storage if '--storage-backend=sqlite'. "
         "The file is created if it does not exist. If not set, the database is created in "
-        "the OS-specific user state directory. Keys are prefixed with '--redis-name-prefix'.",
+        "the OS-specific user state directory. Keys are prefixed with '--storage-name-prefix'.",
+    )
+
+    parser.add_argument(
+        "--storage-name-prefix",
+        dest="storage_name_prefix",
+        type=str,
+        default="qs_default",
+        help="The prefix for the names of keys used by RE Manager in persistent storage (Redis or SQLite). "
+        "The prefix allows multiple instances of RE Manager to share the same Redis server or "
+        "SQLite database (default: %(default)s).",
     )
 
     group_ip_kernel = parser.add_argument_group(
@@ -865,7 +875,7 @@ def start_manager():
     config_manager["zmq_encoding"] = settings.zmq_encoding
 
     config_manager["redis_addr"] = settings.redis_addr
-    config_manager["redis_name_prefix"] = settings.redis_name_prefix
+    config_manager["storage_name_prefix"] = settings.storage_name_prefix
     config_manager["storage_backend"] = settings.storage_backend
     config_manager["sqlite_path"] = settings.sqlite_path
 

@@ -164,10 +164,10 @@ network:
   zmq_info_addr: tcp://*:60625
   zmq_publish_console: true
   redis_addr: localhost:6379
-  redis_name_prefix: qs_test
 storage:
   backend: sqlite
   sqlite_path: /nonexisting_dir/qserver.sqlite
+  name_prefix: qs_test
 startup:
   startup_dir: ~/.ipython/profile_collection/startup
   existing_plans_and_devices_path: ~/.ipython/profile_collection/startup
@@ -203,7 +203,6 @@ network:
   zmq_info_addr: tcp://*:60625
   zmq_publish_console: true
   redis_addr: localhost:6379
-  redis_name_prefix: qs_test
 """
 
 config_01b_success = """
@@ -245,6 +244,7 @@ config_01e_success = """
 storage:
   backend: sqlite
   sqlite_path: /nonexisting_dir/qserver.sqlite
+  name_prefix: qs_test
 """
 
 config_01_dict = {
@@ -254,11 +254,11 @@ config_01_dict = {
         "zmq_info_addr": "tcp://*:60625",
         "zmq_publish_console": True,
         "redis_addr": "localhost:6379",
-        "redis_name_prefix": "qs_test",
     },
     "storage": {
         "backend": "sqlite",
         "sqlite_path": "/nonexisting_dir/qserver.sqlite",
+        "name_prefix": "qs_test",
     },
     "startup": {
         "startup_dir": "~/.ipython/profile_collection/startup",
@@ -369,6 +369,36 @@ storage:
   redis_addr: localhost:6379
 """
 
+# Deprecated 'network/redis_name_prefix' is still accepted
+config09_a = """
+network:
+  redis_name_prefix: qs_test
+"""
+
+config09_a_dict = {"network": {"redis_name_prefix": "qs_test"}}
+
+# Both deprecated and new parameters are accepted by the schema
+config09_b = """
+network:
+  redis_name_prefix: qs_test_old
+storage:
+  name_prefix: qs_test_new
+"""
+
+config09_b_dict = {"network": {"redis_name_prefix": "qs_test_old"}, "storage": {"name_prefix": "qs_test_new"}}
+
+# Name prefix must be a string
+config09_c_fail = """
+storage:
+  name_prefix: 10
+"""
+
+# 'name_prefix' is not accepted in 'network' section
+config09_d_fail = """
+network:
+  name_prefix: qs_test
+"""
+
 
 # fmt: off
 @pytest.mark.parametrize("config_str, config_dict, success", [
@@ -406,6 +436,10 @@ storage:
     ([config08_c_fail], None, False),
     ([config08_d_fail], None, False),
     ([config08_e_fail], None, False),
+    ([config09_a], config09_a_dict, True),
+    ([config09_b], config09_b_dict, True),
+    ([config09_c_fail], None, False),
+    ([config09_d_fail], None, False),
 ])
 # fmt: on
 def test_config_schema_01(tmpdir, config_str, config_dict, success):

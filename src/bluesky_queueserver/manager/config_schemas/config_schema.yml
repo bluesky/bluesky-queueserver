@@ -38,6 +38,8 @@ properties:
         enum: ["redis", "sqlite"]
       sqlite_path:
         type: string
+      name_prefix:
+        type: string
   worker:
     type: object
     additionalProperties: false

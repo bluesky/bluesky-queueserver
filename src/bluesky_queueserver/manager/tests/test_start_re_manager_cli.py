@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import getpass
 import os
@@ -12,8 +13,8 @@ from bluesky_queueserver import gen_list_of_plans_and_devices
 from bluesky_queueserver.manager.config import default_existing_pd_fln, default_user_group_pd_fln
 
 from .common import (
-    _test_redis_name_prefix,
     _test_sqlite_path,
+    _test_storage_name_prefix,
     _user,
     _user_group,
     append_code_to_last_startup_file,
@@ -23,6 +24,7 @@ from .common import (
     condition_manager_idle,
     condition_queue_processing_finished,
     copy_default_profile_collection,
+    create_test_plan_queue,
     get_manager_status,
     re_manager_cmd,  # noqa: F401
     set_qserver_zmq_address,
@@ -508,7 +510,7 @@ def _get_expected_settings_default_1(_1, _2):
         "permitted_re_metadata_keys": ["/scan_id", "/versions"],
         "print_console_output": True,
         "redis_addr": "localhost",
-        "redis_name_prefix": _test_redis_name_prefix,  # We use it for unit tests
+        "storage_name_prefix": _test_storage_name_prefix,  # We use it for unit tests
         **_get_expected_storage_settings(),
         "startup_dir": startup_dir,
         "startup_module": None,
@@ -542,7 +544,8 @@ network:
   zmq_publish_info: true
   zmq_stream_device_progress: true
   redis_addr: localhost:6379
-  redis_name_prefix: qs_unit_tests2
+storage:
+  name_prefix: qs_unit_tests2
 worker:
   use_ipython_kernel: {4}
   ipython_kernel_ip: auto
@@ -616,7 +619,7 @@ def _get_expected_settings_config_2(file_dir, ip_con_dir):
         "permitted_re_metadata_keys": ["/a/b", "/c", "/d/"],
         "print_console_output": True,
         "redis_addr": "localhost:6379",
-        "redis_name_prefix": "qs_unit_tests2",  # Specific for this test
+        "storage_name_prefix": "qs_unit_tests2",  # Specific for this test
         **_get_expected_storage_settings(),
         "startup_dir": startup_dir,
         "startup_module": None,
@@ -649,7 +652,7 @@ def _get_cli_params_3(file_dir):
         f"--user-group-permissions={file_dir}",
         "--user-group-permissions-reload=NEVER",
         "--redis-addr=localhost:6379",
-        "--redis-name-prefix=qs_unit_tests3",
+        "--storage-name-prefix=qs_unit_tests3",
         "--device-max-depth=5",
         "--ignore-invalid-plans=ON",
         f"--use-ipython-kernel={use_ip_kernel}",
@@ -715,7 +718,7 @@ def _get_expected_settings_params_3(file_dir, _):
         "permitted_re_metadata_keys": ["/a/b", "/c", "/d/"],
         "print_console_output": False,
         "redis_addr": "localhost:6379",
-        "redis_name_prefix": "qs_unit_tests3",  # Specific for this test
+        "storage_name_prefix": "qs_unit_tests3",  # Specific for this test
         **_get_expected_storage_settings(),
         "startup_dir": startup_dir,
         "startup_module": None,
@@ -800,10 +803,10 @@ def test_manager_with_config_file_01(
     elif pass_config is not None:
         assert False, f"Unknown option {pass_config!r}"
 
-    set_redis_name_prefix = pass_config not in ("name_as_ev", "name_as_param1")
-    re = re_manager_cmd(params_server, set_redis_name_prefix=set_redis_name_prefix)
+    set_storage_name_prefix = pass_config not in ("name_as_ev", "name_as_param1")
+    re = re_manager_cmd(params_server, set_storage_name_prefix=set_storage_name_prefix)
     if get_cli_params == _get_empty_params_1:
-        re.set_used_redis_name_prefix("qs_unit_tests2")
+        re.set_used_storage_name_prefix("qs_unit_tests2")
 
     # Test that the manager started successfully
     state = get_manager_status(encoding=zmq_encoding)
@@ -854,6 +857,98 @@ def test_manager_with_config_file_01(
         assert ipython_dir == suffix
 
     assert current_settings == expected_settings
+
+
+_np_old, _np_new = "qs_unit_tests_np_old", "qs_unit_tests_np_new"
+_msg_deprecated_config = "Config parameter 'network/redis_name_prefix' is deprecated"
+_msg_deprecated_cli = "CLI parameter '--redis-name-prefix' is deprecated"
+
+
+# fmt: off
+@pytest.mark.parametrize("cfg_old, cfg_new, cli_old, cli_new, expected_prefix, warn_config, warn_cli", [
+    (None, _np_new, None, None, _np_new, False, False),
+    (_np_old, None, None, None, _np_old, True, False),
+    (_np_old, _np_new, None, None, _np_new, True, False),
+    (None, None, None, _np_new, _np_new, False, False),
+    (None, None, _np_old, None, _np_old, False, True),
+    (None, None, _np_old, _np_new, _np_new, False, True),
+    (None, _np_new, _np_old, None, _np_old, False, True),
+    (_np_old, None, None, _np_new, _np_new, True, False),
+])
+# fmt: on
+def test_manager_name_prefix_01(
+    tmpdir,
+    monkeypatch,
+    re_manager_cmd,  # noqa: F811
+    cfg_old,
+    cfg_new,
+    cli_old,
+    cli_new,
+    expected_prefix,
+    warn_config,
+    warn_cli,
+):
+    """
+    Test that the name prefix may be set using new (``storage/name_prefix`` and ``--storage-name-prefix``)
+    and deprecated (``network/redis_name_prefix`` and ``--redis-name-prefix``) parameters, the new
+    parameters have precedence, CLI parameters override config parameters and the deprecation
+    warnings are logged.
+    """
+    for prefix in (_np_old, _np_new):
+        clear_redis_pool(name_prefix=prefix)
+
+    save_settings_path = os.path.join(tmpdir, "current_settings.yaml")
+    monkeypatch.setenv("QSERVER_SETTINGS_SAVE_TO_FILE", save_settings_path)
+
+    params = []
+
+    config = ""
+    if cfg_old is not None:
+        config += f"network:\n  redis_name_prefix: {cfg_old}\n"
+    if cfg_new is not None:
+        config += f"storage:\n  name_prefix: {cfg_new}\n"
+    if config:
+        config_path = os.path.join(tmpdir, "config.yml")
+        with open(config_path, "w") as f:
+            f.write(config)
+        params.append(f"--config={config_path}")
+
+    if cli_old is not None:
+        params.append(f"--redis-name-prefix={cli_old}")
+    if cli_new is not None:
+        params.append(f"--storage-name-prefix={cli_new}")
+
+    output_path = os.path.join(tmpdir, "manager_output.txt")
+    with open(output_path, "w") as f_out:
+        manager = re_manager_cmd(params, stdout=f_out, stderr=f_out, set_storage_name_prefix=False)
+    manager.set_used_storage_name_prefix(expected_prefix)
+
+    resp1, _ = zmq_request("queue_item_add", {"item": _plan1, "user": _user, "user_group": _user_group})
+    assert resp1["success"] is True, resp1
+
+    async def get_queue(prefix):
+        pq = create_test_plan_queue(name_prefix=prefix)
+        await pq.start()
+        queue, _ = await pq.get_queue()
+        await pq.stop()
+        return queue
+
+    # Check that the item was added to the queue with the expected prefix
+    for prefix in (_np_old, _np_new):
+        queue = asyncio.run(get_queue(prefix))
+        assert len(queue) == (1 if prefix == expected_prefix else 0), (prefix, queue)
+
+    with open(save_settings_path) as f:
+        current_settings = yaml.load(f, Loader=yaml.FullLoader)
+    assert current_settings["storage_name_prefix"] == expected_prefix
+
+    with open(output_path) as f:
+        output = f.read()
+    assert (_msg_deprecated_config in output) == warn_config, output
+    assert (_msg_deprecated_cli in output) == warn_cli, output
+
+    for prefix in (_np_old, _np_new):
+        clear_redis_pool(name_prefix=prefix)
 
 
 _sim_bundle_A_depth_0 = {

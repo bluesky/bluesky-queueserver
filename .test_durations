@@ -977,7 +977,7 @@
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_queue_clean[plan_running0-plans0-result_running0-result_plans0]": 0.22315621899906546,
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_queue_clean[plan_running1-plans1-result_running1-result_plans1]": 0.22208606300409883,
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_queue_clean[plan_running2-plans2-result_running2-result_plans2]": 0.22252108401153237,
-    "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_redis_name_prefix": 0.2148442439502105,
+    "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_name_prefix": 0.2148442439502105,
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_remove_item": 0.22296079894294962,
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_replace_item_1[False]": 0.22534066793741658,
     "src/bluesky_queueserver/manager/tests/test_plan_queue_ops.py::test_replace_item_1[True]": 0.22515488497447222,

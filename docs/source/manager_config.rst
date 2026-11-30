@@ -132,10 +132,10 @@ most of the supported parameters:
       zmq_encoding: json
       zmq_publish_console: true
       redis_addr: localhost:6379
-      redis_name_prefix: qs_default
     storage:
       backend: redis
       sqlite_path: ~/.local/state/bluesky-queueserver/qserver.sqlite
+      name_prefix: qs_default
     startup:
       keep_re: true
       startup_dir: ~/.ipython/profile_collection/startup
@@ -214,16 +214,16 @@ Parameters that define for network settings used by RE Manager:
   The address may also contain a Redis database number, e.g. ``localhost:6379/0``.
   Redis address may also be passed using ``--redis-addr`` CLI parameter.
 
-- ``redis_name_prefix`` - the prefix is appended to the Redis keys to differentiate between keys
-  created by different instances of RE Manager. The value may also be passed using
-  ``--redis-name-prefix`` CLI parameter.
+- ``redis_name_prefix`` - **deprecated**, use ``name_prefix`` in the ``storage`` section instead.
+  The parameter is still accepted, but a warning is logged at RE Manager startup. The parameter is
+  ignored if ``storage/name_prefix`` is set. The deprecated ``--redis-name-prefix`` CLI parameter
+  is handled the same way (``--storage-name-prefix`` should be used instead).
 
 storage
 +++++++
 
 Parameters that define persistent storage used by RE Manager. The address of Redis server
-and the key name prefix are set using ``redis_addr`` and ``redis_name_prefix`` parameters
-in the ``network`` section.
+is set using ``redis_addr`` parameter in the ``network`` section.
 
 - ``backend`` - persistent storage backend used by RE Manager: ``redis`` (default) or
   ``sqlite``. The value may also be passed using ``--storage-backend`` CLI parameter.
@@ -233,8 +233,13 @@ in the ``network`` section.
   against the directory where RE Manager is started. If the path is not set, the database is created in
   the OS-specific user state directory (e.g. ``~/.local/state/bluesky-queueserver/qserver.sqlite``
   on Linux or ``~/Library/Application Support/bluesky-queueserver/qserver.sqlite`` on macOS).
-  The keys are prefixed with ``redis_name_prefix``, so multiple instances of RE Manager may share
+  The keys are prefixed with ``name_prefix``, so multiple instances of RE Manager may share
   the same database file. The value may also be passed using ``--sqlite-path`` CLI parameter.
+
+- ``name_prefix`` - the prefix is appended to the names of the keys used by RE Manager in
+  persistent storage (both Redis and SQLite) to differentiate between keys created by different
+  instances of RE Manager. The default prefix is ``qs_default``. The value may also be passed
+  using ``--storage-name-prefix`` CLI parameter. See :ref:`config_name_prefix`.
 
 startup
 +++++++
@@ -332,6 +337,8 @@ The parameters that define configuration of RE Worker.
   or the ``QSERVER_PERMITTED_RE_METADATA_KEYS`` environment variable (colon-separated list of keys).
 
 
+.. _config_name_prefix:
+
 Using Redis
 -----------
 
@@ -341,8 +348,15 @@ v0.0.20, RE Manager is appending a prefix to each Redis key. The prefix can be u
 the keys created by different instances of RE Manager (not necessarily running simultaneously,
 but maintaining different plan queue and history). The prefixed keys can also be easily
 distinguished from keys created by other applications using the same Redis server. The default
-prefix is ``qs_default``. Custom prefix can be passed using ``--redis-name-prefix`` CLI parameter
-or set in the config file using ``redis_name_prefix`` parameter in the ``network`` section.
+prefix is ``qs_default``. Custom prefix can be passed using ``--storage-name-prefix`` CLI parameter
+or set in the config file using ``name_prefix`` parameter in the ``storage`` section. The same
+prefix is used if SQLite is selected as the storage backend.
+
+.. note::
+
+  The parameters ``--redis-name-prefix`` (CLI) and ``redis_name_prefix`` (``network`` section of
+  the config file) are deprecated and will be removed in future releases. The parameters are still
+  supported, but a warning is logged at RE Manager startup if they are used.
 
 .. note::
 

@@ -270,9 +270,9 @@ class RunEngineManager(Process):
         if config and ("redis_addr" in config):
             self._ip_redis_server = config["redis_addr"]
 
-        self._redis_name_prefix = "qs_default"
-        if config and ("redis_name_prefix" in config):
-            self._redis_name_prefix = config["redis_name_prefix"]
+        self._storage_name_prefix = "qs_default"
+        if config and ("storage_name_prefix" in config):
+            self._storage_name_prefix = config["storage_name_prefix"]
 
         self._storage_backend = config.get("storage_backend", "redis") if config else "redis"
         self._sqlite_path = config.get("sqlite_path", None) if config else None
@@ -3838,7 +3838,7 @@ class RunEngineManager(Process):
 
         self._plan_queue = PlanQueueOperations(
             storage_backend=self._storage_backend,
-            name_prefix=self._redis_name_prefix,
+            name_prefix=self._storage_name_prefix,
             redis_host=self._ip_redis_server,
             sqlite_path=self._sqlite_path,
         )

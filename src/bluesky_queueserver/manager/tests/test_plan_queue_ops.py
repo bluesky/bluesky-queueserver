@@ -9,7 +9,7 @@ import pytest
 
 from bluesky_queueserver.manager.plan_queue_ops import PlanQueueOperations
 
-from .common import _test_redis_name_prefix, create_test_plan_queue
+from .common import _test_storage_name_prefix, create_test_plan_queue
 
 errmsg_wrong_plan_type = "Parameter 'item' should be a dictionary"
 
@@ -127,12 +127,12 @@ def test_running_plan_info():
     asyncio.run(testing())
 
 
-def test_redis_name_prefix():
+def test_name_prefix():
     """
-    Test that the prefix is correctly appended to the name of the redis key (test with one key).
+    Test that the prefix is correctly appended to the name of the storage key (test with one key).
     """
-    pq = PlanQueueOperations(name_prefix=_test_redis_name_prefix)
-    assert pq._name_plan_queue == _test_redis_name_prefix + "_plan_queue"
+    pq = PlanQueueOperations(name_prefix=_test_storage_name_prefix)
+    assert pq._name_plan_queue == _test_storage_name_prefix + "_plan_queue"
 
     pq = PlanQueueOperations(name_prefix="")
     assert pq._name_plan_queue == "plan_queue"

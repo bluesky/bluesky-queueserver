@@ -17,7 +17,7 @@ from bluesky_queueserver.manager.sqlite_storage import (
 )
 
 from .common import (
-    _test_redis_name_prefix,
+    _test_storage_name_prefix,
     _user,
     _user_group,
     condition_manager_idle,
@@ -27,8 +27,8 @@ from .common import (
     zmq_request,
 )
 
-_list_key = f"{_test_redis_name_prefix}_sqlite_test_list"
-_kv_key = f"{_test_redis_name_prefix}_sqlite_test_kv"
+_list_key = f"{_test_storage_name_prefix}_sqlite_test_list"
+_kv_key = f"{_test_storage_name_prefix}_sqlite_test_kv"
 
 
 def _generate_ops(rng, n_ops):
@@ -312,7 +312,7 @@ def test_pq_sqlite_persistence(tmp_path):
 
     async def testing():
         pq = PlanQueueOperations(
-            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+            storage_backend="sqlite", name_prefix=_test_storage_name_prefix, sqlite_path=db_path
         )
         await pq.start()
         assert isinstance(pq._r_pool, SQLiteStorage)
@@ -341,7 +341,7 @@ def test_pq_sqlite_persistence(tmp_path):
         await pq.stop()
 
         pq = PlanQueueOperations(
-            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+            storage_backend="sqlite", name_prefix=_test_storage_name_prefix, sqlite_path=db_path
         )
         await pq.start()
         assert (await pq.get_queue())[0] == queue
@@ -362,7 +362,7 @@ def test_pq_sqlite_open_failure(tmp_path):
 
     async def testing():
         pq = PlanQueueOperations(
-            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+            storage_backend="sqlite", name_prefix=_test_storage_name_prefix, sqlite_path=db_path
         )
         with pytest.raises(OSError, match="Failed to open SQLite database"):
             await pq.start()
@@ -375,7 +375,7 @@ def test_pq_storage_backend_invalid():
     ``PlanQueueOperations``: unsupported storage backend is rejected.
     """
     with pytest.raises(ValueError, match="Unsupported storage backend"):
-        PlanQueueOperations(storage_backend="abc", name_prefix=_test_redis_name_prefix)
+        PlanQueueOperations(storage_backend="abc", name_prefix=_test_storage_name_prefix)
 
 
 def test_pq_sqlite_path_missing():
@@ -383,7 +383,7 @@ def test_pq_sqlite_path_missing():
     ``PlanQueueOperations``: SQLite storage backend requires ``sqlite_path``.
     """
     with pytest.raises(ValueError, match="'sqlite_path' must be set"):
-        PlanQueueOperations(storage_backend="sqlite", name_prefix=_test_redis_name_prefix)
+        PlanQueueOperations(storage_backend="sqlite", name_prefix=_test_storage_name_prefix)
 
 
 @requires_redis
@@ -394,7 +394,9 @@ def test_pq_sqlite_path_ignored_with_redis(tmp_path):
     db_path = os.path.join(tmp_path, "test.db")
 
     async def testing():
-        pq = PlanQueueOperations(storage_backend="redis", name_prefix=_test_redis_name_prefix, sqlite_path=db_path)
+        pq = PlanQueueOperations(
+            storage_backend="redis", name_prefix=_test_storage_name_prefix, sqlite_path=db_path
+        )
         await pq.start()
         assert not isinstance(pq._r_pool, SQLiteStorage)
         await pq.stop()

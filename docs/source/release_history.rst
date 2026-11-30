@@ -5,6 +5,23 @@ Release History
 Unreleased
 ==========
 
+Added
+-----
+
+- New parameter ``name_prefix`` in the ``storage`` section of the RE Manager config file and
+  the respective CLI parameter ``--storage-name-prefix`` of ``start-re-manager`` and
+  ``qserver-clear-lock``. The parameter sets the prefix for the names of keys used by RE Manager
+  in persistent storage and is used with both Redis and SQLite storage backends.
+
+Deprecated
+----------
+
+- The config parameter ``network/redis_name_prefix`` and the CLI parameter ``--redis-name-prefix``
+  are deprecated and will be removed in future releases. Use ``storage/name_prefix`` and
+  ``--storage-name-prefix`` instead. The deprecated parameters are still supported, but
+  a warning is logged if they are used. The deprecated parameters are ignored if the respective
+  new parameters are set.
+
 v0.0.27 (2026-11-16)
 ====================
 

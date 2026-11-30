@@ -10,6 +10,10 @@ import platformdirs
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
+# Version of the database schema, saved in the database as 'PRAGMA user_version'. Increment
+#   the version and add the migration code to '_init_schema' when the schema is changed.
+SCHEMA_VERSION = 1
+
 
 def get_default_sqlite_path() -> str:
     """
@@ -50,15 +54,52 @@ class SQLiteStorage:
     def __init__(self, path: str) -> None:
         self._lock = threading.Lock()
         conn = sqlite3.connect(os.path.expanduser(path), check_same_thread=False, isolation_level=None)
-        conn.execute("PRAGMA busy_timeout = 10000")
-        conn.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        # Positions are kept unique per key by the code; the index is non-unique so that
-        #   positions can be shifted with a single UPDATE statement.
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS lists (key TEXT NOT NULL, pos INTEGER NOT NULL, value TEXT NOT NULL)"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS lists_key_pos ON lists (key, pos)")
+        try:
+            conn.execute("PRAGMA busy_timeout = 10000")
+            self._init_schema(conn)
+        except BaseException:
+            conn.close()
+            raise
         self._conn: sqlite3.Connection | None = conn
+
+    @staticmethod
+    def _init_schema(conn: sqlite3.Connection) -> None:
+        """
+        Create the tables in a new database or migrate the existing database to the current
+        schema version. The operation is executed as a single transaction, so it is safe if
+        multiple processes open the database at the same time.
+
+        Note: this code may need to be modified to include additional steps necessary for
+        updating the database if the schema is changed. Increment ``SCHEMA_VERSION`` and add
+        the migration code in a new ``if version < N:`` block after the existing blocks, so that
+        the steps are applied in order to databases with any older schema version. The existing
+        blocks must not be changed, since they are needed to update older databases.
+        """
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"SQLite database schema version {version} is not supported by this version of "
+                    f"the software (supported version: {SCHEMA_VERSION})"
+                )
+            if version < 1:
+                # Databases created before the schema version was introduced have 'user_version = 0'
+                #   and already contain the tables, so the statements must be idempotent.
+                conn.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                # Positions are kept unique per key by the code; the index is non-unique so that
+                #   positions can be shifted with a single UPDATE statement.
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS lists "
+                    "(key TEXT NOT NULL, pos INTEGER NOT NULL, value TEXT NOT NULL)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS lists_key_pos ON lists (key, pos)")
+            if version < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
 
     @property
     def _db(self) -> sqlite3.Connection:

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import random
+import sqlite3
 import sys
 
 import pytest
@@ -8,7 +9,11 @@ import redis.asyncio
 import yaml
 
 from bluesky_queueserver.manager.plan_queue_ops import PlanQueueOperations
-from bluesky_queueserver.manager.sqlite_storage import SQLiteStorage, get_default_sqlite_path
+from bluesky_queueserver.manager.sqlite_storage import (
+    SCHEMA_VERSION,
+    SQLiteStorage,
+    get_default_sqlite_path,
+)
 
 from .common import (
     _test_redis_name_prefix,
@@ -113,6 +118,72 @@ def test_sqlite_storage_kv(tmp_path):
             await s.get(_kv_key)
 
     asyncio.run(testing())
+
+
+def _get_user_version(db_path):
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_sqlite_storage_schema_version_01(tmp_path):
+    """
+    ``SQLiteStorage``: schema version is set in a new database.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    async def testing():
+        s = SQLiteStorage(db_path)
+        await s.aclose()
+
+    asyncio.run(testing())
+    assert _get_user_version(db_path) == SCHEMA_VERSION
+
+
+def test_sqlite_storage_schema_version_02(tmp_path):
+    """
+    ``SQLiteStorage``: a database created before the schema version was introduced
+    (``user_version = 0``) is opened, the data is preserved and the schema version is updated.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("CREATE TABLE lists (key TEXT NOT NULL, pos INTEGER NOT NULL, value TEXT NOT NULL)")
+    conn.execute("CREATE INDEX lists_key_pos ON lists (key, pos)")
+    conn.execute("INSERT INTO kv (key, value) VALUES (?, ?)", (_kv_key, "abc"))
+    conn.executemany(
+        "INSERT INTO lists (key, pos, value) VALUES (?, ?, ?)", [(_list_key, 0, "a"), (_list_key, 1, "b")]
+    )
+    conn.commit()
+    conn.close()
+    assert _get_user_version(db_path) == 0
+
+    async def testing():
+        s = SQLiteStorage(db_path)
+        assert await s.get(_kv_key) == "abc"
+        assert await s.lrange(_list_key, 0, -1) == ["a", "b"]
+        await s.aclose()
+
+    asyncio.run(testing())
+    assert _get_user_version(db_path) == SCHEMA_VERSION
+
+
+def test_sqlite_storage_schema_version_03(tmp_path):
+    """
+    ``SQLiteStorage``: opening a database with unsupported (newer) schema version fails.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="schema version"):
+        SQLiteStorage(db_path)
+    assert _get_user_version(db_path) == SCHEMA_VERSION + 1
 
 
 def test_pq_sqlite_persistence(tmp_path):

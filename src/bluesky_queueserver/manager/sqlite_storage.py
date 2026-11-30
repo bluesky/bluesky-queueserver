@@ -138,10 +138,15 @@ class SQLiteStorage:
         return await self._run(ping)
 
     async def aclose(self) -> None:
-        with self._lock:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
+        # Closing the connection waits for the running transaction to complete, so it is
+        #   executed in a separate thread to avoid blocking the event loop.
+        def close() -> None:
+            with self._lock:
+                if self._conn is not None:
+                    self._conn.close()
+                    self._conn = None
+
+        await asyncio.to_thread(close)
 
     async def get(self, name: str) -> str | None:
         def get() -> str | None:

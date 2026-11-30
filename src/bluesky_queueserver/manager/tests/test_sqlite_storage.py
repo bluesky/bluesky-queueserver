@@ -3,6 +3,7 @@ import os
 import random
 import sqlite3
 import sys
+import threading
 
 import pytest
 import redis.asyncio
@@ -116,6 +117,47 @@ def test_sqlite_storage_kv(tmp_path):
 
         with pytest.raises(RuntimeError, match="closed"):
             await s.get(_kv_key)
+
+    asyncio.run(testing())
+
+
+def test_sqlite_storage_aclose(tmp_path):
+    """
+    ``SQLiteStorage``: ``aclose()`` waits for the running transaction to complete without blocking
+    the event loop. Closing the storage repeatedly is allowed.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    async def testing():
+        s = SQLiteStorage(db_path)
+
+        n_ticks = 0
+
+        async def ticker():
+            nonlocal n_ticks
+            while True:
+                await asyncio.sleep(0.01)
+                n_ticks += 1
+
+        ticker_task = asyncio.create_task(ticker())
+
+        # Simulate the running transaction by holding the lock, which is released from another thread.
+        s._lock.acquire()
+        timer = threading.Timer(1.0, s._lock.release)
+        timer.start()
+        try:
+            close_task = asyncio.create_task(s.aclose())
+            await asyncio.sleep(0.3)
+            assert not close_task.done()
+            assert n_ticks >= 10
+            await close_task
+        finally:
+            timer.join()
+            ticker_task.cancel()
+
+        with pytest.raises(RuntimeError, match="closed"):
+            await s.get(_kv_key)
+        await s.aclose()
 
     asyncio.run(testing())
 

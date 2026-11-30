@@ -56,6 +56,13 @@ class SQLiteStorage:
         conn = sqlite3.connect(os.path.expanduser(path), check_same_thread=False, isolation_level=None)
         try:
             conn.execute("PRAGMA busy_timeout = 10000")
+            # Rollback journal with full sync is used, since it is the most reliable mode if the database
+            #   file is located on a network filesystem (e.g. NFS). WAL mode is not supported on NFS.
+            #   This is the default mode (activated explicitly here).
+            mode = conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0]
+            if mode.lower() != "delete":
+                raise RuntimeError(f"Failed to set SQLite journal mode to 'delete' (current mode: {mode!r})")
+            conn.execute("PRAGMA synchronous = FULL")
             self._init_schema(conn)
         except BaseException:
             conn.close()

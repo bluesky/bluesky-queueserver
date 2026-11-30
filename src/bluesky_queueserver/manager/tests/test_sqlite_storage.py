@@ -162,6 +162,80 @@ def test_sqlite_storage_aclose(tmp_path):
     asyncio.run(testing())
 
 
+def _get_journal_mode(db_path):
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute("PRAGMA journal_mode").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_sqlite_storage_journal_mode_01(tmp_path):
+    """
+    ``SQLiteStorage``: the database uses rollback journal (DELETE mode) with ``synchronous = FULL``.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    async def testing():
+        s = SQLiteStorage(db_path)
+        assert s._conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        assert s._conn.execute("PRAGMA synchronous").fetchone()[0] == 2  # FULL
+        await s.aclose()
+
+    asyncio.run(testing())
+    assert _get_journal_mode(db_path) == "delete"
+
+
+def test_sqlite_storage_journal_mode_02(tmp_path):
+    """
+    ``SQLiteStorage``: the database in WAL mode is switched to the rollback journal (DELETE mode)
+    when it is opened and the data is preserved.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    async def create():
+        s = SQLiteStorage(db_path)
+        assert await s.set(_kv_key, "abc") is True
+        assert await s.rpush(_list_key, "a", "b") == 2
+        await s.aclose()
+
+    asyncio.run(create())
+
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    conn.close()
+    assert _get_journal_mode(db_path) == "wal"
+
+    async def testing():
+        s = SQLiteStorage(db_path)
+        assert await s.get(_kv_key) == "abc"
+        assert await s.lrange(_list_key, 0, -1) == ["a", "b"]
+        await s.aclose()
+
+    asyncio.run(testing())
+    assert _get_journal_mode(db_path) == "delete"
+    assert not os.path.exists(db_path + "-wal")
+    assert not os.path.exists(db_path + "-shm")
+
+
+def test_sqlite_storage_journal_mode_03(tmp_path):
+    """
+    ``SQLiteStorage``: opening the database fails if it is in WAL mode and can not be switched
+    to the rollback journal, because the database is open by another connection.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        assert conn.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+        conn.execute("CREATE TABLE t (x INTEGER)")
+
+        with pytest.raises((sqlite3.OperationalError, RuntimeError)):
+            SQLiteStorage(db_path)
+    finally:
+        conn.close()
+
+
 def _get_user_version(db_path):
     conn = sqlite3.connect(db_path)
     try:

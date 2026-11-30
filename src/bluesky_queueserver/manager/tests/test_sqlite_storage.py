@@ -311,7 +311,9 @@ def test_pq_sqlite_persistence(tmp_path):
     lock_info = {"environment": True, "queue": False, "user": "abc"}
 
     async def testing():
-        pq = PlanQueueOperations(name_prefix=_test_redis_name_prefix, sqlite_path=db_path)
+        pq = PlanQueueOperations(
+            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+        )
         await pq.start()
         assert isinstance(pq._r_pool, SQLiteStorage)
 
@@ -338,7 +340,9 @@ def test_pq_sqlite_persistence(tmp_path):
         assert running_item["name"] == "e"
         await pq.stop()
 
-        pq = PlanQueueOperations(name_prefix=_test_redis_name_prefix, sqlite_path=db_path)
+        pq = PlanQueueOperations(
+            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+        )
         await pq.start()
         assert (await pq.get_queue())[0] == queue
         assert (await pq.get_history())[0] == history
@@ -357,11 +361,46 @@ def test_pq_sqlite_open_failure(tmp_path):
     db_path = os.path.join(tmp_path, "non_existing_dir", "test.db")
 
     async def testing():
-        pq = PlanQueueOperations(name_prefix=_test_redis_name_prefix, sqlite_path=db_path)
+        pq = PlanQueueOperations(
+            storage_backend="sqlite", name_prefix=_test_redis_name_prefix, sqlite_path=db_path
+        )
         with pytest.raises(OSError, match="Failed to open SQLite database"):
             await pq.start()
 
     asyncio.run(testing())
+
+
+def test_pq_storage_backend_invalid():
+    """
+    ``PlanQueueOperations``: unsupported storage backend is rejected.
+    """
+    with pytest.raises(ValueError, match="Unsupported storage backend"):
+        PlanQueueOperations(storage_backend="abc", name_prefix=_test_redis_name_prefix)
+
+
+def test_pq_sqlite_path_missing():
+    """
+    ``PlanQueueOperations``: SQLite storage backend requires ``sqlite_path``.
+    """
+    with pytest.raises(ValueError, match="'sqlite_path' must be set"):
+        PlanQueueOperations(storage_backend="sqlite", name_prefix=_test_redis_name_prefix)
+
+
+@requires_redis
+def test_pq_sqlite_path_ignored_with_redis(tmp_path):
+    """
+    ``PlanQueueOperations``: ``sqlite_path`` is ignored if Redis storage backend is selected.
+    """
+    db_path = os.path.join(tmp_path, "test.db")
+
+    async def testing():
+        pq = PlanQueueOperations(storage_backend="redis", name_prefix=_test_redis_name_prefix, sqlite_path=db_path)
+        await pq.start()
+        assert not isinstance(pq._r_pool, SQLiteStorage)
+        await pq.stop()
+
+    asyncio.run(testing())
+    assert not os.path.exists(db_path)
 
 
 def test_manager_sqlite_storage(re_manager_cmd, tmp_path):  # noqa: F811

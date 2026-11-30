@@ -79,8 +79,9 @@ def create_test_plan_queue(name_prefix=_test_redis_name_prefix):
     """
     Create ``PlanQueueOperations`` object that uses the storage backend selected for tests.
     """
-    sqlite_path = _test_sqlite_path if use_storage_backend_for_tests() == "sqlite" else None
-    return PlanQueueOperations(name_prefix=name_prefix, sqlite_path=sqlite_path)
+    backend = use_storage_backend_for_tests()
+    sqlite_path = _test_sqlite_path if backend == "sqlite" else None
+    return PlanQueueOperations(storage_backend=backend, name_prefix=name_prefix, sqlite_path=sqlite_path)
 
 
 def copy_default_profile_collection(tmp_path, *, copy_py=True, copy_yaml=True):

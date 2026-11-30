@@ -19,8 +19,8 @@ class PlanQueueOperations:
 
     Parameters
     ----------
-    redis_host: str
-        Address of Redis host. Ignored if ``sqlite_path`` is set.
+    storage_backend: str
+        Persistent storage backend: ``'redis'`` (default) or ``'sqlite'``.
 
     name_prefix: str
         Prefix for the names of the keys used in Redis. The prefix is used to avoid conflicts
@@ -28,16 +28,19 @@ class PlanQueueOperations:
         for unit tests should be different from the prefix used in production. If the prefix
         is an empty string, then no prefix will be added (not recommended).
 
+    redis_host: str
+        Address of Redis host. Ignored unless ``storage_backend`` is ``'redis'``.
+
     sqlite_path: str or None
-        Path to SQLite database file. If set, the data is stored in the SQLite database
-        instead of Redis. The file is created if it does not exist.
+        Path to SQLite database file. Required if ``storage_backend`` is ``'sqlite'``, ignored
+        otherwise. The file is created if it does not exist.
 
     Examples
     --------
 
     .. code-block:: python
 
-        pq = PlanQueueOperations(prefix="qs_unit_test")  # Redis located at `localhost`
+        pq = PlanQueueOperations(name_prefix="qs_unit_test")  # Redis located at `localhost`
         await pq.start()
 
         # Fill queue
@@ -76,7 +79,15 @@ class PlanQueueOperations:
         await pq.stop()
     """
 
-    def __init__(self, redis_host="localhost", name_prefix="qs_default", sqlite_path=None):
+    def __init__(
+        self, *, storage_backend="redis", name_prefix="qs_default", redis_host="localhost", sqlite_path=None
+    ):
+        if storage_backend not in ("redis", "sqlite"):
+            raise ValueError(f"Unsupported storage backend: {storage_backend!r}. Supported: 'redis', 'sqlite'")
+        if storage_backend == "sqlite" and not sqlite_path:
+            raise ValueError("Parameter 'sqlite_path' must be set if 'storage_backend' is 'sqlite'")
+
+        self._storage_backend = storage_backend
         self._redis_host = redis_host
         self._sqlite_path = sqlite_path
         self._uid_dict = dict()
@@ -267,7 +278,7 @@ class PlanQueueOperations:
         if not self._r_pool:  # Initialize only once
             self._lock = asyncio.Lock()
             async with self._lock:
-                if self._sqlite_path:
+                if self._storage_backend == "sqlite":
                     try:
                         logger.debug("Opening SQLite database at '%s'", self._sqlite_path)
                         self._r_pool = SQLiteStorage(self._sqlite_path)

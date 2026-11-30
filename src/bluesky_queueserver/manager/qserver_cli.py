@@ -1552,7 +1552,10 @@ def qserver_clear_lock():
                 sqlite_path = args.sqlite_path or get_default_sqlite_path()
                 sqlite_path = os.path.abspath(os.path.expanduser(sqlite_path))
             pq = PlanQueueOperations(
-                redis_host=args.redis_addr, name_prefix=args.redis_name_prefix, sqlite_path=sqlite_path
+                storage_backend=args.storage_backend,
+                name_prefix=args.redis_name_prefix,
+                redis_host=args.redis_addr,
+                sqlite_path=sqlite_path,
             )
             await pq.start()
             lock_info = await pq.lock_info_retrieve()

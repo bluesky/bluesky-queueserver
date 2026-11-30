@@ -866,7 +866,8 @@ def start_manager():
 
     config_manager["redis_addr"] = settings.redis_addr
     config_manager["redis_name_prefix"] = settings.redis_name_prefix
-    config_manager["sqlite_path"] = settings.sqlite_path if settings.storage_backend == "sqlite" else None
+    config_manager["storage_backend"] = settings.storage_backend
+    config_manager["sqlite_path"] = settings.sqlite_path
 
     config_manager["use_ipython_kernel"] = settings.use_ipython_kernel
 

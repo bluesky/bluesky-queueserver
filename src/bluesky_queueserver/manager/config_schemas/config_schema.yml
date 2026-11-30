@@ -29,7 +29,11 @@ properties:
         type: string
       redis_name_prefix:
         type: string
-      storage_backend:
+  storage:
+    type: object
+    additionalProperties: false
+    properties:
+      backend:
         type: string
         enum: ["redis", "sqlite"]
       sqlite_path:

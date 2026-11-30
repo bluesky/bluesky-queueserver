@@ -442,6 +442,30 @@ def test_manager_sqlite_path_relative(re_manager_cmd, tmp_path, monkeypatch):  #
     assert settings["sqlite_path"] == db_path
 
 
+# The test fixture passes storage CLI parameters (which override the config) if tests are run
+#   with SQLite backend, so the test runs only with Redis backend selected for tests.
+@requires_redis
+def test_manager_sqlite_storage_config_file(re_manager_cmd, tmp_path, monkeypatch):  # noqa: F811
+    """
+    Storage backend and SQLite path are loaded from ``storage`` section of the config file.
+    """
+    save_settings_path = os.path.join(tmp_path, "current_settings.yaml")
+    monkeypatch.setenv("QSERVER_SETTINGS_SAVE_TO_FILE", save_settings_path)
+
+    db_path = os.path.join(tmp_path, "qserver.db")
+    config_path = os.path.join(tmp_path, "config.yml")
+    with open(config_path, "w") as f:
+        f.write(f"storage:\n  backend: sqlite\n  sqlite_path: {db_path}\n")
+
+    re_manager_cmd([f"--config={config_path}"])
+
+    assert os.path.isfile(db_path)
+    with open(save_settings_path) as f:
+        settings = yaml.safe_load(f)
+    assert settings["storage_backend"] == "sqlite"
+    assert settings["sqlite_path"] == db_path
+
+
 @requires_redis
 def test_manager_sqlite_path_ignored_with_redis(re_manager_cmd, tmp_path):  # noqa: F811
     """

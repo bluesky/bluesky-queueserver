@@ -133,7 +133,8 @@ most of the supported parameters:
       zmq_publish_console: true
       redis_addr: localhost:6379
       redis_name_prefix: qs_default
-      storage_backend: redis
+    storage:
+      backend: redis
       sqlite_path: ~/.local/state/bluesky-queueserver/qserver.sqlite
     startup:
       keep_re: true
@@ -217,10 +218,17 @@ Parameters that define for network settings used by RE Manager:
   created by different instances of RE Manager. The value may also be passed using
   ``--redis-name-prefix`` CLI parameter.
 
-- ``storage_backend`` - persistent storage backend used by RE Manager: ``redis`` (default) or
+storage
++++++++
+
+Parameters that define persistent storage used by RE Manager. The address of Redis server
+and the key name prefix are set using ``redis_addr`` and ``redis_name_prefix`` parameters
+in the ``network`` section.
+
+- ``backend`` - persistent storage backend used by RE Manager: ``redis`` (default) or
   ``sqlite``. The value may also be passed using ``--storage-backend`` CLI parameter.
 
-- ``sqlite_path`` - path to SQLite database file used if ``storage_backend`` is ``sqlite``.
+- ``sqlite_path`` - path to SQLite database file used if ``backend`` is ``sqlite``.
   The file is created if it does not exist. ``~`` is expanded and a relative path is resolved
   against the directory where RE Manager is started. If the path is not set, the database is created in
   the OS-specific user state directory (e.g. ``~/.local/state/bluesky-queueserver/qserver.sqlite``

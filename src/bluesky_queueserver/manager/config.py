@@ -85,6 +85,7 @@ def merge(configs):
     # These variables are used to produce error messages that point
     # to the relevant config file(s).
     network_source = None
+    storage_source = None
     startup_source = None
     operation_source = None
     run_engine_source = None
@@ -99,6 +100,15 @@ def merge(configs):
                 )
             network_source = filepath
             merged["network"] = config["network"]
+        if "storage" in config:
+            if "storage" in merged:
+                raise ConfigError(
+                    "'storage' can only be specified in one file. "
+                    f"It was found in both {storage_source} and "
+                    f"{filepath}"
+                )
+            storage_source = filepath
+            merged["storage"] = config["storage"]
         if "worker" in config:
             if "worker" in merged:
                 raise ConfigError(
@@ -190,8 +200,8 @@ _key_mapping = {
     "zmq_stream_device_progress": "network/zmq_stream_device_progress",
     "redis_addr": "network/redis_addr",
     "redis_name_prefix": "network/redis_name_prefix",
-    "storage_backend": "network/storage_backend",
-    "sqlite_path": "network/sqlite_path",
+    "storage_backend": "storage/backend",
+    "sqlite_path": "storage/sqlite_path",
     "ignore_invalid_plans": "startup/ignore_invalid_plans",
     "existing_plans_and_devices_path": "startup/existing_plans_and_devices_path",
     "user_group_permissions_path": "startup/user_group_permissions_path",

@@ -404,6 +404,8 @@ class Settings:
         )
         if storage_backend == "sqlite" and not sqlite_path:
             sqlite_path = get_default_sqlite_path()
+        if isinstance(sqlite_path, str):
+            sqlite_path = os.path.abspath(os.path.expanduser(sqlite_path))
         self._settings["sqlite_path"] = sqlite_path
 
         device_max_depth = self._get_param(

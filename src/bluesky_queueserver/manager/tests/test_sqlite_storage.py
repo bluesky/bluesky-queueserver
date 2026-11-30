@@ -5,6 +5,7 @@ import sys
 
 import pytest
 import redis.asyncio
+import yaml
 
 from bluesky_queueserver.manager.plan_queue_ops import PlanQueueOperations
 from bluesky_queueserver.manager.sqlite_storage import SQLiteStorage, get_default_sqlite_path
@@ -212,6 +213,46 @@ def test_manager_sqlite_storage_default_path(re_manager_cmd, tmp_path, monkeypat
 
     re_manager_cmd(["--storage-backend=sqlite"])
     assert os.path.isfile(db_path)
+
+
+def test_manager_sqlite_path_home_dir(re_manager_cmd, tmp_path, monkeypatch):  # noqa: F811
+    """
+    ``~`` in ``--sqlite-path`` is expanded to the home directory, both when the database
+    is opened and in the RE Manager settings.
+    """
+    # Temporarily set HOME to 'tmp_path', so that '~' points to the temporary directory and
+    #   the database is not created in the real home directory. The variable is inherited by
+    #   the RE Manager subprocess. The directory where the manager is started is not changed.
+    #   'monkeypatch' restores the original value after the test.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    save_settings_path = os.path.join(tmp_path, "current_settings.yaml")
+    monkeypatch.setenv("QSERVER_SETTINGS_SAVE_TO_FILE", save_settings_path)
+
+    re_manager_cmd(["--storage-backend=sqlite", "--sqlite-path=~/qserver.db"])
+
+    db_path = os.path.join(tmp_path, "qserver.db")
+    assert os.path.isfile(db_path)
+    with open(save_settings_path) as f:
+        settings = yaml.safe_load(f)
+    assert settings["sqlite_path"] == db_path
+
+
+def test_manager_sqlite_path_relative(re_manager_cmd, tmp_path, monkeypatch):  # noqa: F811
+    """
+    Relative ``--sqlite-path`` is resolved against the directory where RE Manager is started.
+    """
+    monkeypatch.chdir(tmp_path)
+    save_settings_path = os.path.join(tmp_path, "current_settings.yaml")
+    monkeypatch.setenv("QSERVER_SETTINGS_SAVE_TO_FILE", save_settings_path)
+
+    re_manager_cmd(["--storage-backend=sqlite", "--sqlite-path=qserver.db"])
+
+    # 'os.getcwd()' may differ from 'tmp_path' if the path contains symlinks (e.g. on macOS)
+    db_path = os.path.join(os.getcwd(), "qserver.db")
+    assert os.path.isfile(db_path)
+    with open(save_settings_path) as f:
+        settings = yaml.safe_load(f)
+    assert settings["sqlite_path"] == db_path
 
 
 @requires_redis

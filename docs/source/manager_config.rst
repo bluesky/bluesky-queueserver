@@ -221,7 +221,8 @@ Parameters that define for network settings used by RE Manager:
   ``sqlite``. The value may also be passed using ``--storage-backend`` CLI parameter.
 
 - ``sqlite_path`` - path to SQLite database file used if ``storage_backend`` is ``sqlite``.
-  The file is created if it does not exist. If the path is not set, the database is created in
+  The file is created if it does not exist. ``~`` is expanded and a relative path is resolved
+  against the directory where RE Manager is started. If the path is not set, the database is created in
   the OS-specific user state directory (e.g. ``~/.local/state/bluesky-queueserver/qserver.sqlite``
   on Linux or ``~/Library/Application Support/bluesky-queueserver/qserver.sqlite`` on macOS).
   The keys are prefixed with ``redis_name_prefix``, so multiple instances of RE Manager may share

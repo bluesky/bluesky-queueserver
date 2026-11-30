@@ -191,6 +191,7 @@ Other Configuration Parameters
 - ``--storage-backend`` selects the persistent storage backend: ``redis`` (default) or ``sqlite``.
 
 - ``--sqlite-path`` is the path to SQLite database file used if ``--storage-backend=sqlite``.
+  ``~`` is expanded and a relative path is resolved against the directory where RE Manager is started.
   If not set, the database is created in the OS-specific user state directory.
 
 - ``--verbose``, ``--quiet`` and ``--silent`` options modify logging verbosity

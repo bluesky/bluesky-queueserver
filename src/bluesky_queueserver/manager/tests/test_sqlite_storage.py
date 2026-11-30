@@ -200,13 +200,13 @@ def test_manager_sqlite_storage(re_manager_cmd, tmp_path):  # noqa: F811
     assert resp2["items"][0]["item_uid"] == resp1["item"]["item_uid"]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="XDG_CACHE_HOME is only used on Linux")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="XDG_STATE_HOME is only used on Linux")
 def test_manager_sqlite_storage_default_path(re_manager_cmd, tmp_path, monkeypatch):  # noqa: F811
     """
     RE Manager started with ``--storage-backend=sqlite`` and no ``--sqlite-path``: the database
-    is created in the user cache directory.
+    is created in the user state directory.
     """
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     db_path = os.path.join(tmp_path, "bluesky-queueserver", "qserver.sqlite")
     assert get_default_sqlite_path() == db_path
 

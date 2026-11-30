@@ -1537,7 +1537,7 @@ def qserver_clear_lock():
         type=str,
         default=None,
         help="Path to SQLite database file used by RE Manager if '--storage-backend=sqlite'. "
-        "If not set, the default database in the OS-specific user cache directory is used.",
+        "If not set, the default database in the OS-specific user state directory is used.",
     )
 
     args = parser.parse_args()

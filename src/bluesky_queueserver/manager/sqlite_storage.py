@@ -13,12 +13,12 @@ _T = TypeVar("_T")
 
 def get_default_sqlite_path() -> str:
     """
-    Returns the default path to SQLite database file located in the OS-specific user cache
+    Returns the default path to SQLite database file located in the OS-specific user state
     directory. The directory is created if it does not exist.
     """
-    cache_dir = platformdirs.user_cache_dir("bluesky-queueserver", appauthor=False)
-    os.makedirs(cache_dir, exist_ok=True)
-    return os.path.join(cache_dir, "qserver.sqlite")
+    state_dir = platformdirs.user_state_dir("bluesky-queueserver", appauthor=False)
+    os.makedirs(state_dir, exist_ok=True)
+    return os.path.join(state_dir, "qserver.sqlite")
 
 
 def _normalize_range(n: int, start: int, end: int) -> tuple[int, int]:

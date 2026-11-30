@@ -477,7 +477,7 @@ def start_manager():
         default=None,
         help="Path to SQLite database file used as persistent storage if '--storage-backend=sqlite'. "
         "The file is created if it does not exist. If not set, the database is created in "
-        "the OS-specific user cache directory. Keys are prefixed with '--redis-name-prefix'.",
+        "the OS-specific user state directory. Keys are prefixed with '--redis-name-prefix'.",
     )
 
     group_ip_kernel = parser.add_argument_group(

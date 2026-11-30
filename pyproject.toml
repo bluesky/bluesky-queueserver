@@ -23,7 +23,7 @@ dependencies = [
     "openpyxl",
     "ophyd",
     "packaging",
-    "platformdirs",
+    "platformdirs>=2.5",
     "pydantic",
     "python-multipart",
     "pyyaml",

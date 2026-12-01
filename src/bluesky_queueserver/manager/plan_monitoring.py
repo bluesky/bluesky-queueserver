@@ -198,6 +198,11 @@ class CallbackRegisterRun(CallbackBase):
                     scan_id = None
 
             plan_name = doc.get("plan_name", None)
+            if plan_name is not None and not isinstance(plan_name, str):
+                try:
+                    plan_name = str(plan_name)
+                except Exception:
+                    plan_name = None
 
             self._run_list.add_run(uid=uid, scan_id=scan_id, plan_name=plan_name)
 

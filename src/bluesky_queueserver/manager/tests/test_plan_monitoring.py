@@ -144,10 +144,24 @@ def test_CallbackRegisterRun_1(scan_id):
     assert run_list.get_run_list() == [{**expected, "is_open": False, "exit_status": "success"}]
 
 
-@pytest.mark.parametrize("plan_name", ["count", None])
-def test_CallbackRegisterRun_2(plan_name):
+class _NotConvertibleToStr:
+    def __str__(self):
+        raise RuntimeError("Object can not be converted to str")
+
+
+# fmt: off
+@pytest.mark.parametrize("plan_name, plan_name_expected", [
+    ("count", "count"),
+    (None, None),
+    (10, "10"),
+    (["a", "b"], "['a', 'b']"),
+    (_NotConvertibleToStr(), None),
+])
+# fmt: on
+def test_CallbackRegisterRun_2(plan_name, plan_name_expected):
     """
     ``CallbackRegisterRun``: ``plan_name`` is taken from the start doc, ``None`` if missing.
+    Non-string values are converted to ``str`` (or set to ``None`` if conversion fails).
     """
     run_list = RunList()
     run_list.enable()
@@ -156,7 +170,7 @@ def test_CallbackRegisterRun_2(plan_name):
 
     param = {"plan_name": plan_name} if plan_name is not None else {}
     cb("start", {"uid": uid, "scan_id": 1, **param})
-    expected = {"uid": uid, "scan_id": 1, "plan_name": plan_name, "is_open": True, "exit_status": None}
+    expected = {"uid": uid, "scan_id": 1, "plan_name": plan_name_expected, "is_open": True, "exit_status": None}
     assert run_list.get_run_list() == [expected]
 
 

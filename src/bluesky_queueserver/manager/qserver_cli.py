@@ -28,6 +28,7 @@ from .comms import (
 )
 from .logging_setup import PPrintForLogging as ppfl
 from .plan_queue_ops import PlanQueueOperations
+from .sqlite_storage import get_default_sqlite_path
 
 logger = logging.getLogger(__name__)
 
@@ -1497,7 +1498,9 @@ def qserver_clear_lock():
         description="Bluesky-QServer: Clear RE Manager lock.\n"
         f"bluesky-queueserver version {qserver_version}\n\n"
         "Recover locked RE Manager if the lock key is lost. The utility requires access to Redis\n"
-        "used by RE Manager. Provide the address of Redis service using '--redis-addr' parameter.\n"
+        "or SQLite database used by RE Manager. Select the storage backend using '--storage-backend'\n"
+        "and provide the address of Redis service using '--redis-addr' parameter or the path\n"
+        "to SQLite database using '--sqlite-path' parameter.\n"
         "Restart the RE Manager service after clearing the lock.\n",
         formatter_class=formatter,
     )
@@ -1515,18 +1518,70 @@ def qserver_clear_lock():
         "--redis-name-prefix",
         dest="redis_name_prefix",
         type=str,
-        default="qs_default",
-        help="The prefix for the names of Redis keys used by RE Manager (default: %(default)s). ",
+        default=None,
+        help="DEPRECATED: the parameter will be removed in future releases. Use '--storage-name-prefix' instead.",
+    )
+
+    parser.add_argument(
+        "--storage-backend",
+        dest="storage_backend",
+        type=str,
+        choices=["redis", "sqlite"],
+        default="redis",
+        help="Persistent storage backend used by RE Manager (default: %(default)s).",
+    )
+
+    parser.add_argument(
+        "--sqlite-path",
+        dest="sqlite_path",
+        type=str,
+        default=None,
+        help="Path to SQLite database file used by RE Manager if '--storage-backend=sqlite'. "
+        "If not set, the default database in the OS-specific user state directory is used.",
+    )
+
+    parser.add_argument(
+        "--storage-name-prefix",
+        dest="storage_name_prefix",
+        type=str,
+        default=None,
+        help="The prefix for the names of keys used by RE Manager in persistent storage (Redis or SQLite) "
+        "(default: 'qs_default').",
     )
 
     args = parser.parse_args()
+
+    name_prefix = args.storage_name_prefix
+    if args.redis_name_prefix is not None:
+        if name_prefix is None:
+            logger.warning(
+                "CLI parameter '--redis-name-prefix' is deprecated and will be removed "
+                "in future releases. Use '--storage-name-prefix' instead."
+            )
+            name_prefix = args.redis_name_prefix
+        else:
+            logger.warning(
+                "CLI parameter '--redis-name-prefix' is deprecated and ignored, because "
+                "'--storage-name-prefix' is set."
+            )
+    if name_prefix is None:
+        name_prefix = "qs_default"
 
     exit_code = 0
 
     async def remove_lock():
         nonlocal exit_code
         try:
-            pq = PlanQueueOperations(redis_host=args.redis_addr, name_prefix=args.redis_name_prefix)
+            sqlite_path = None
+            if args.storage_backend == "sqlite":
+                sqlite_path = args.sqlite_path or get_default_sqlite_path()
+                sqlite_path = os.path.abspath(os.path.expanduser(sqlite_path))
+            pq = PlanQueueOperations(
+                storage_backend=args.storage_backend,
+                name_prefix=name_prefix,
+                redis_host=args.redis_addr,
+                sqlite_path=sqlite_path,
+            )
             await pq.start()
             lock_info = await pq.lock_info_retrieve()
             if lock_info is not None:

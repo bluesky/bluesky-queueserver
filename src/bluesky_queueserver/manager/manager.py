@@ -270,9 +270,12 @@ class RunEngineManager(Process):
         if config and ("redis_addr" in config):
             self._ip_redis_server = config["redis_addr"]
 
-        self._redis_name_prefix = "qs_default"
-        if config and ("redis_name_prefix" in config):
-            self._redis_name_prefix = config["redis_name_prefix"]
+        self._storage_name_prefix = "qs_default"
+        if config and ("storage_name_prefix" in config):
+            self._storage_name_prefix = config["storage_name_prefix"]
+
+        self._storage_backend = config.get("storage_backend", "redis") if config else "redis"
+        self._sqlite_path = config.get("sqlite_path", None) if config else None
 
         self._plan_queue = None  # Object of class plan_queue_ops.PlanQueueOperations
 
@@ -3834,7 +3837,10 @@ class RunEngineManager(Process):
         self._worker_status_task = asyncio.ensure_future(self._periodic_worker_state_request(), loop=self._loop)
 
         self._plan_queue = PlanQueueOperations(
-            redis_host=self._ip_redis_server, name_prefix=self._redis_name_prefix
+            storage_backend=self._storage_backend,
+            name_prefix=self._storage_name_prefix,
+            redis_host=self._ip_redis_server,
+            sqlite_path=self._sqlite_path,
         )
         await self._plan_queue.start()
 

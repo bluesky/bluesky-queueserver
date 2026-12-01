@@ -38,7 +38,7 @@ from ..comms import (
     default_zmq_control_address,
 )
 from .common import (  # noqa: F401
-    _test_redis_name_prefix,
+    _test_storage_name_prefix,
     _user,
     _user_group,
     append_code_to_last_startup_file,
@@ -59,6 +59,7 @@ from .common import (  # noqa: F401
     re_manager_factory,
     re_manager_pc_copy,
     remove_run_engine_config_from_startup,
+    requires_redis,
     use_ipykernel_for_tests,
     use_zmq_encoding_for_tests,
     wait_for_condition,
@@ -6253,7 +6254,7 @@ def test_zmq_api_re_metadata_09_filtered_by_nested_key(re_manager_cmd, tmp_path)
     assert wait_for_condition(time=5, condition=condition_environment_closed)
 
 
-_redis_json_dict_prefix = _test_redis_name_prefix + "_temp_dict_"
+_redis_json_dict_prefix = _test_storage_name_prefix + "_temp_dict_"
 
 @pytest.fixture()
 def redis_json_dict():
@@ -6288,6 +6289,7 @@ RE.md["project_registry"] = {{
 }}
 """
 
+@requires_redis
 def test_zmq_api_re_metadata_10_redis_json_dict(re_manager_cmd, tmp_path, redis_json_dict):  # noqa: F811
     """
     Tests `re_metadata` operation in case RE.md is redis_json_dict (RedisJSONDict) to

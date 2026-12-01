@@ -164,7 +164,10 @@ network:
   zmq_info_addr: tcp://*:60625
   zmq_publish_console: true
   redis_addr: localhost:6379
-  redis_name_prefix: qs_test
+storage:
+  backend: sqlite
+  sqlite_path: /nonexisting_dir/qserver.sqlite
+  name_prefix: qs_test
 startup:
   startup_dir: ~/.ipython/profile_collection/startup
   existing_plans_and_devices_path: ~/.ipython/profile_collection/startup
@@ -200,7 +203,6 @@ network:
   zmq_info_addr: tcp://*:60625
   zmq_publish_console: true
   redis_addr: localhost:6379
-  redis_name_prefix: qs_test
 """
 
 config_01b_success = """
@@ -238,6 +240,13 @@ worker:
     - /d/
 """
 
+config_01e_success = """
+storage:
+  backend: sqlite
+  sqlite_path: /nonexisting_dir/qserver.sqlite
+  name_prefix: qs_test
+"""
+
 config_01_dict = {
     "network": {
         "zmq_control_addr": "tcp://*:60615",
@@ -245,7 +254,11 @@ config_01_dict = {
         "zmq_info_addr": "tcp://*:60625",
         "zmq_publish_console": True,
         "redis_addr": "localhost:6379",
-        "redis_name_prefix": "qs_test",
+    },
+    "storage": {
+        "backend": "sqlite",
+        "sqlite_path": "/nonexisting_dir/qserver.sqlite",
+        "name_prefix": "qs_test",
     },
     "startup": {
         "startup_dir": "~/.ipython/profile_collection/startup",
@@ -326,6 +339,66 @@ config07_b_dict = {
     "worker": {"use_ipython_kernel": False, "ipython_kernel_ip": "127.0.0.1", "ipython_matplotlib": "agg"}
 }
 
+config08_a = """
+storage:
+  backend: redis
+"""
+
+config08_a_dict = {"storage": {"backend": "redis"}}
+
+# Unsupported storage backend
+config08_b_fail = """
+storage:
+  backend: unsupported
+"""
+
+# Storage parameters are not accepted in 'network' section
+config08_c_fail = """
+network:
+  storage_backend: sqlite
+"""
+
+config08_d_fail = """
+network:
+  sqlite_path: /nonexisting_dir/qserver.sqlite
+"""
+
+# Unsupported parameter in 'storage' section
+config08_e_fail = """
+storage:
+  redis_addr: localhost:6379
+"""
+
+# Deprecated 'network/redis_name_prefix' is still accepted
+config09_a = """
+network:
+  redis_name_prefix: qs_test
+"""
+
+config09_a_dict = {"network": {"redis_name_prefix": "qs_test"}}
+
+# Both deprecated and new parameters are accepted by the schema
+config09_b = """
+network:
+  redis_name_prefix: qs_test_old
+storage:
+  name_prefix: qs_test_new
+"""
+
+config09_b_dict = {"network": {"redis_name_prefix": "qs_test_old"}, "storage": {"name_prefix": "qs_test_new"}}
+
+# Name prefix must be a string
+config09_c_fail = """
+storage:
+  name_prefix: 10
+"""
+
+# 'name_prefix' is not accepted in 'network' section
+config09_d_fail = """
+network:
+  name_prefix: qs_test
+"""
+
 
 # fmt: off
 @pytest.mark.parametrize("config_str, config_dict, success", [
@@ -352,11 +425,21 @@ config07_b_dict = {
     ([config_04_fail], None, False),
     ([config_05_fail], None, False),
     ([config_06_fail], None, False),
-    ([config_01a_success, config_01b_success, config_01c_success, config_01d_success],
+    ([config_01a_success, config_01b_success, config_01c_success, config_01d_success, config_01e_success],
      config_01_dict, True),
     ([config_01a_success, config_01a_success], None, False),
+    ([config_01e_success, config_01e_success], None, False),
     ([config07_a], config07_a_dict, True),
     ([config07_b], config07_b_dict, True),
+    ([config08_a], config08_a_dict, True),
+    ([config08_b_fail], None, False),
+    ([config08_c_fail], None, False),
+    ([config08_d_fail], None, False),
+    ([config08_e_fail], None, False),
+    ([config09_a], config09_a_dict, True),
+    ([config09_b], config09_b_dict, True),
+    ([config09_c_fail], None, False),
+    ([config09_d_fail], None, False),
 ])
 # fmt: on
 def test_config_schema_01(tmpdir, config_str, config_dict, success):

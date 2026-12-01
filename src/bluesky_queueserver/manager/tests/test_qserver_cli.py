@@ -11,7 +11,7 @@ from bluesky_queueserver.manager.comms import generate_zmq_keys
 
 from ..qserver_cli import QServerExitCodes
 from .common import (  # noqa: F401
-    _test_redis_name_prefix,
+    _test_storage_name_prefix,
     append_code_to_last_startup_file,
     condition_environment_closed,
     condition_environment_created,
@@ -33,7 +33,9 @@ from .common import (  # noqa: F401
     re_manager_pc_copy,
     set_qserver_zmq_address,
     set_qserver_zmq_public_key,
+    storage_backend_cli_params,
     use_ipykernel_for_tests,
+    use_storage_backend_for_tests,
     use_zmq_encoding_for_tests,
     wait_for_condition,
     zmq_request,
@@ -1788,11 +1790,12 @@ def test_qserver_clear_lock_01(re_manager_cmd):  # noqa: F811
     assert sp_call(["qserver", "-k", "some-lock-key", "lock", "environment"]) == SUCCESS
     check_state(True, False)
 
-    # Redis name prefix is optional, but it must be used in the test to avoid changing other keys
-    prefix = f"--redis-name-prefix={_test_redis_name_prefix}"
+    # Name prefix is optional, but it must be used in the test to avoid changing other keys
+    prefix = f"--storage-name-prefix={_test_storage_name_prefix}"
+    storage_params = storage_backend_cli_params()
 
     # Clear the lock in Redis
-    assert subprocess.call(["qserver-clear-lock", prefix]) == 0
+    assert subprocess.call(["qserver-clear-lock", prefix, *storage_params]) == 0
     check_state(True, False)
 
     # Restart the manager
@@ -1803,18 +1806,72 @@ def test_qserver_clear_lock_01(re_manager_cmd):  # noqa: F811
     check_state(False, False)
 
     # Now try to clear the lock repeatedly.
-    assert subprocess.call(["qserver-clear-lock", prefix]) == 0
-    assert subprocess.call(["qserver-clear-lock", prefix]) == 0
+    assert subprocess.call(["qserver-clear-lock", prefix, *storage_params]) == 0
+    assert subprocess.call(["qserver-clear-lock", prefix, *storage_params]) == 0
     check_state(False, False)
 
-    # Pass the Redis address (correct address, same as default)
-    assert subprocess.call(["qserver-clear-lock", "--redis-addr=localhost", prefix]) == 0
+    if use_storage_backend_for_tests() == "redis":
+        # Pass the Redis address (correct address, same as default)
+        assert subprocess.call(["qserver-clear-lock", "--redis-addr=localhost", prefix]) == 0
 
-    # Invalid address (incorrect port). The call fails.
-    assert subprocess.call(["qserver-clear-lock", "--redis-addr=localhost:9999", prefix]) == 1
+        # Invalid address (incorrect port). The call fails.
+        assert subprocess.call(["qserver-clear-lock", "--redis-addr=localhost:9999", prefix]) == 1
+    else:
+        # Invalid path (the directory does not exist). The call fails.
+        invalid_path = "--sqlite-path=/non_existing_dir/qserver.sqlite"
+        assert subprocess.call(["qserver-clear-lock", "--storage-backend=sqlite", invalid_path, prefix]) == 1
 
     # Unknown parameter
     assert subprocess.call(["qserver-clear-lock", "--unknown-param=value", prefix]) == 2
+
+
+_msg_deprecated_cli = "CLI parameter '--redis-name-prefix' is deprecated"
+
+
+# fmt: off
+@pytest.mark.parametrize("prefix_params, lock_cleared, warning", [
+    ([f"--storage-name-prefix={_test_storage_name_prefix}"], True, False),
+    ([f"--redis-name-prefix={_test_storage_name_prefix}"], True, True),
+    (["--redis-name-prefix=qs_unit_tests_wrong", f"--storage-name-prefix={_test_storage_name_prefix}"],
+     True, True),
+    ([f"--redis-name-prefix={_test_storage_name_prefix}", "--storage-name-prefix=qs_unit_tests_wrong"],
+     False, True),
+])
+# fmt: on
+def test_qserver_clear_lock_02(re_manager_cmd, prefix_params, lock_cleared, warning):  # noqa: F811
+    """
+    ``qserver-clear-lock``: test that the name prefix may be passed using the new ``--storage-name-prefix``
+    and the deprecated ``--redis-name-prefix`` parameters, the new parameter has precedence and
+    the deprecation warning is logged.
+    """
+
+    def check_state(environment, queue):
+        status = get_manager_status()
+        assert status["lock"]["environment"] == environment
+        assert status["lock"]["queue"] == queue
+
+    manager = re_manager_cmd()
+
+    assert sp_call(["qserver", "-k", "some-lock-key", "lock", "environment"]) == SUCCESS
+    check_state(True, False)
+
+    storage_params = storage_backend_cli_params()
+    result = subprocess.run(
+        ["qserver-clear-lock", *prefix_params, *storage_params], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert (_msg_deprecated_cli in result.stderr) == warning, result.stderr
+
+    # Restart the manager
+    manager.stop_manager(cleanup=False)
+    manager.start_manager(cleanup=False)
+    wait_for_condition(time=10, condition=condition_manager_idle)
+
+    check_state(not lock_cleared, False)
+
+    if not lock_cleared:
+        assert sp_call(["qserver", "-k", "some-lock-key", "unlock"]) == SUCCESS
+        check_state(False, False)
 
 
 # ================================================================================

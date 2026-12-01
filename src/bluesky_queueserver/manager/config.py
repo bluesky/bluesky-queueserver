@@ -23,6 +23,7 @@ from .config_schemas.loading import ConfigError, load_schema_from_yml
 from .logging_setup import setup_loggers
 from .output_streaming import default_zmq_info_address_for_server
 from .profile_ops import get_default_startup_dir, get_default_startup_profile
+from .sqlite_storage import get_default_sqlite_path
 from .utils import to_boolean
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ def merge(configs):
     # These variables are used to produce error messages that point
     # to the relevant config file(s).
     network_source = None
+    storage_source = None
     startup_source = None
     operation_source = None
     run_engine_source = None
@@ -98,6 +100,15 @@ def merge(configs):
                 )
             network_source = filepath
             merged["network"] = config["network"]
+        if "storage" in config:
+            if "storage" in merged:
+                raise ConfigError(
+                    "'storage' can only be specified in one file. "
+                    f"It was found in both {storage_source} and "
+                    f"{filepath}"
+                )
+            storage_source = filepath
+            merged["storage"] = config["storage"]
         if "worker" in config:
             if "worker" in merged:
                 raise ConfigError(
@@ -188,7 +199,10 @@ _key_mapping = {
     "zmq_publish_info": "network/zmq_publish_info",
     "zmq_stream_device_progress": "network/zmq_stream_device_progress",
     "redis_addr": "network/redis_addr",
-    "redis_name_prefix": "network/redis_name_prefix",
+    "redis_name_prefix_deprecated": "network/redis_name_prefix",
+    "storage_backend": "storage/backend",
+    "sqlite_path": "storage/sqlite_path",
+    "storage_name_prefix": "storage/name_prefix",
     "ignore_invalid_plans": "startup/ignore_invalid_plans",
     "existing_plans_and_devices_path": "startup/existing_plans_and_devices_path",
     "user_group_permissions_path": "startup/user_group_permissions_path",
@@ -376,14 +390,27 @@ class Settings:
         )
         self._settings["redis_addr"] = redis_addr
 
-        redis_name_prefix = self._get_param(
-            value_default=self._args.redis_name_prefix,
-            value_config=self._get_value_from_config("redis_name_prefix"),
-            value_cli=self._args_existing("redis_name_prefix"),
+        self._settings["storage_name_prefix"] = self._get_storage_name_prefix()
+
+        storage_backend = self._get_param(
+            value_default=self._args.storage_backend,
+            value_config=self._get_value_from_config("storage_backend"),
+            value_cli=self._args_existing("storage_backend"),
         )
-        if not isinstance(redis_name_prefix, str):
-            raise ConfigError(f"Redis name prefix must be a string: {redis_name_prefix!r}")
-        self._settings["redis_name_prefix"] = redis_name_prefix
+        if storage_backend not in ("redis", "sqlite"):
+            raise ConfigError(f"Unsupported storage backend: {storage_backend!r}. Supported: 'redis', 'sqlite'")
+        self._settings["storage_backend"] = storage_backend
+
+        sqlite_path = self._get_param(
+            value_default=self._args.sqlite_path,
+            value_config=self._get_value_from_config("sqlite_path"),
+            value_cli=self._args_existing("sqlite_path"),
+        )
+        if storage_backend == "sqlite" and not sqlite_path:
+            sqlite_path = get_default_sqlite_path()
+        if isinstance(sqlite_path, str):
+            sqlite_path = os.path.abspath(os.path.expanduser(sqlite_path))
+        self._settings["sqlite_path"] = sqlite_path
 
         device_max_depth = self._get_param(
             value_default=self._args.device_max_depth,
@@ -857,6 +884,51 @@ class Settings:
                 aux_dir = profile_name_to_startup_dir(startup_profile, ipython_dir)
 
         return startup_dir, startup_module, startup_script, startup_profile, ipython_dir, aux_dir, demo_mode
+
+    def _get_storage_name_prefix(self):
+        """
+        Returns the prefix for the names of keys used by RE Manager in persistent storage.
+        Deprecated config parameter ``network/redis_name_prefix`` and CLI parameter
+        ``--redis-name-prefix`` are used only if the new parameters are not set.
+        """
+        value_config = self._get_value_from_config("storage_name_prefix")
+        value_config_deprecated = self._get_value_from_config("redis_name_prefix_deprecated")
+        if value_config_deprecated is not None:
+            if value_config is None:
+                logger.warning(
+                    "Config parameter 'network/redis_name_prefix' is deprecated and will be removed "
+                    "in future releases. Use 'storage/name_prefix' instead."
+                )
+                value_config = value_config_deprecated
+            else:
+                logger.warning(
+                    "Config parameter 'network/redis_name_prefix' is deprecated and ignored, because "
+                    "'storage/name_prefix' is set. Remove 'network/redis_name_prefix' from the config."
+                )
+
+        value_cli = self._args_existing("storage_name_prefix")
+        value_cli_deprecated = self._args_existing("redis_name_prefix")
+        if value_cli_deprecated is not None:
+            if value_cli is None:
+                logger.warning(
+                    "CLI parameter '--redis-name-prefix' is deprecated and will be removed "
+                    "in future releases. Use '--storage-name-prefix' instead."
+                )
+                value_cli = value_cli_deprecated
+            else:
+                logger.warning(
+                    "CLI parameter '--redis-name-prefix' is deprecated and ignored, because "
+                    "'--storage-name-prefix' is set."
+                )
+
+        name_prefix = self._get_param(
+            value_default=self._args.storage_name_prefix,
+            value_config=value_config,
+            value_cli=value_cli,
+        )
+        if not isinstance(name_prefix, str):
+            raise ConfigError(f"Name prefix must be a string: {name_prefix!r}")
+        return name_prefix
 
     def _get_zmq_control_addr(self):
         """

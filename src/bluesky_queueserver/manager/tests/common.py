@@ -7,6 +7,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import time as ttime
 from threading import Thread
 
@@ -23,7 +24,10 @@ logger = logging.Logger(__name__)
 # User name and user group name used throughout most of the tests.
 _user, _user_group = "Testing Script", "primary"
 
-_test_redis_name_prefix = "qs_unit_tests"
+_test_storage_name_prefix = "qs_unit_tests"
+
+# SQLite database used by tests if USE_STORAGE_BACKEND=sqlite. Deleted at the end of the test session.
+_test_sqlite_path = os.path.join(tempfile.gettempdir(), f"qserver_unit_tests_{os.getpid()}.sqlite")
 
 # The name of the script in the simulated startup directory that configures Run Engine.
 _fln_run_engine_config = "05-run-engine.py"
@@ -44,6 +48,40 @@ def use_zmq_encoding_for_tests():
     Returns the encoding 'use_ipykernel_for_tests()' for 0MQ messages.
     """
     return os.environ.get("USE_ZMQ_ENCODING", "json")
+
+
+def use_storage_backend_for_tests():
+    """
+    Returns the persistent storage backend ('redis' or 'sqlite') used by tests. The backend is
+    selected using USE_STORAGE_BACKEND environment variable (default: 'redis').
+    """
+    backend = os.environ.get("USE_STORAGE_BACKEND", "redis").lower()
+    if backend not in ("redis", "sqlite"):
+        raise ValueError(f"Unsupported value of USE_STORAGE_BACKEND: {backend!r}. Supported: 'redis', 'sqlite'")
+    return backend
+
+
+requires_redis = pytest.mark.skipif(
+    use_storage_backend_for_tests() != "redis", reason="The test requires Redis storage backend"
+)
+
+
+def storage_backend_cli_params():
+    """
+    Returns the list of CLI parameters that select the storage backend used by tests.
+    """
+    if use_storage_backend_for_tests() == "sqlite":
+        return ["--storage-backend=sqlite", f"--sqlite-path={_test_sqlite_path}"]
+    return []
+
+
+def create_test_plan_queue(name_prefix=_test_storage_name_prefix):
+    """
+    Create ``PlanQueueOperations`` object that uses the storage backend selected for tests.
+    """
+    backend = use_storage_backend_for_tests()
+    sqlite_path = _test_sqlite_path if backend == "sqlite" else None
+    return PlanQueueOperations(storage_backend=backend, name_prefix=name_prefix, sqlite_path=sqlite_path)
 
 
 def copy_default_profile_collection(tmp_path, *, copy_py=True, copy_yaml=True):
@@ -443,9 +481,9 @@ def wait_for_task_result(time, task_uid, *, encoding=None):
     raise TimeoutError(f"Timeout occurred while waiting for results of the task {task_uid!r}")
 
 
-def clear_redis_pool(redis_name_prefix=_test_redis_name_prefix):
+def clear_redis_pool(name_prefix=_test_storage_name_prefix):
     # Remove all Redis entries.
-    pq = PlanQueueOperations(name_prefix=redis_name_prefix)
+    pq = create_test_plan_queue(name_prefix=name_prefix)
 
     async def run():
         await pq.start()
@@ -460,23 +498,23 @@ def clear_redis_pool(redis_name_prefix=_test_redis_name_prefix):
 
 
 class ReManager:
-    def __init__(self, params=None, *, stdout=sys.stdout, stderr=sys.stdout, set_redis_name_prefix=True):
+    def __init__(self, params=None, *, stdout=sys.stdout, stderr=sys.stdout, set_storage_name_prefix=True):
         self._p = None
-        # The name is saved during the manager startup and used later to clean up Redis keys
+        # The name is saved during the manager startup and used later to clean up storage keys
         # If the prefix is not passed as CLI parameter, then it will always try to delete default keys.
         # If a testing using non-default prefix (passed using config file), manually set the prefix
-        # uisng `set_used_redis_name_prefix` after RE Manager is started.
-        self._used_redis_name_prefix = _test_redis_name_prefix
-        self.start_manager(params, stdout=stdout, stderr=stderr, set_redis_name_prefix=set_redis_name_prefix)
+        # uisng `set_used_storage_name_prefix` after RE Manager is started.
+        self._used_storage_name_prefix = _test_storage_name_prefix
+        self.start_manager(params, stdout=stdout, stderr=stderr, set_storage_name_prefix=set_storage_name_prefix)
 
-    def set_used_redis_name_prefix(self, redis_name_prefix):
+    def set_used_storage_name_prefix(self, name_prefix):
         """
-        Manually set name prefix for used Redis keys. The prefix is used to clean up Redis keys
+        Manually set name prefix for used storage keys. The prefix is used to clean up storage keys
         after the test. Call this function after the manager is started. This is only needed if
         the prefix is different from default and passed using config file. This is used only in a couple
         of specific tests.
         """
-        self._used_redis_name_prefix = redis_name_prefix
+        self._used_storage_name_prefix = name_prefix
 
     def start_manager(
         self,
@@ -484,7 +522,7 @@ class ReManager:
         *,
         stdout=sys.stdout,
         stderr=sys.stdout,
-        set_redis_name_prefix=True,
+        set_storage_name_prefix=True,
         cleanup=True,
     ):
         """
@@ -498,8 +536,8 @@ class ReManager:
             Device to forward stdout, ``None`` - print to console.
         stderr
             Device to forward stdout, ``None`` - print to console.
-        use_default_name_prefix: boolean
-            Set default prefix for names of Redis keys.
+        set_storage_name_prefix: boolean
+            Set default prefix for names of storage keys.
         cleanup: boolean
             Perform cleanup (remove related Redis keys) before opening the manager.
 
@@ -527,17 +565,23 @@ class ReManager:
         if "--zmq-encoding=0" in params:
             params.remove("--zmq-encoding=0")
 
-        # Set default name prefix for Redis keys
-        name_prefix_params = [_ for _ in params if _.startswith("--redis-name-prefix")]
+        # Tests that select the backend explicitly are responsible for passing all storage parameters
+        if not any(_.startswith("--storage-backend") for _ in params):
+            params.extend(storage_backend_cli_params())
+
+        # Set default name prefix for storage keys. The new parameter has precedence over
+        #   the deprecated '--redis-name-prefix'.
+        name_prefix_params = [_ for _ in params if _.startswith("--storage-name-prefix=")]
+        name_prefix_params += [_ for _ in params if _.startswith("--redis-name-prefix=")]
         if name_prefix_params:
             # Try to extract the prefix from the parameter
-            self._used_redis_name_prefix = name_prefix_params[0].split("=")[1].strip()
-        elif set_redis_name_prefix:
-            params.append(f"--redis-name-prefix={_test_redis_name_prefix}")
+            self._used_storage_name_prefix = name_prefix_params[0].split("=")[1].strip()
+        elif set_storage_name_prefix:
+            params.append(f"--storage-name-prefix={_test_storage_name_prefix}")
 
         if not self._p:
             if cleanup:
-                clear_redis_pool(redis_name_prefix=self._used_redis_name_prefix)
+                clear_redis_pool(name_prefix=self._used_storage_name_prefix)
 
             cmd = ["start-re-manager"]
             if params:
@@ -620,7 +664,7 @@ class ReManager:
 
             finally:
                 if cleanup:
-                    clear_redis_pool(redis_name_prefix=self._used_redis_name_prefix)
+                    clear_redis_pool(name_prefix=self._used_storage_name_prefix)
                 self._p = None
 
     def kill_manager(self, timeout=10):
@@ -636,7 +680,7 @@ class ReManager:
         if self._p:
             self._p.terminate()
             self._p.wait(timeout)
-            clear_redis_pool(redis_name_prefix=self._used_redis_name_prefix)
+            clear_redis_pool(name_prefix=self._used_storage_name_prefix)
 
 
 def _reset_queue_mode():
@@ -659,13 +703,13 @@ def re_manager_cmd():
     re = {"re": None}
     failed_to_start = False
 
-    def _create(params, *, stdout, stderr, set_redis_name_prefix):
+    def _create(params, *, stdout, stderr, set_storage_name_prefix):
         """
         Create RE Manager. ``start-re-manager`` is called with command line parameters from
           the list ``params``.
         """
         nonlocal failed_to_start
-        re["re"] = ReManager(params, stdout=stdout, stderr=stderr, set_redis_name_prefix=set_redis_name_prefix)
+        re["re"] = ReManager(params, stdout=stdout, stderr=stderr, set_storage_name_prefix=set_storage_name_prefix)
 
         # Wait until RE Manager is started. Raise exception if the server failed to start.
         if not wait_for_condition(time=10, condition=condition_manager_idle):
@@ -685,10 +729,10 @@ def re_manager_cmd():
             else:
                 re["re"].kill_manager()
 
-    def create_re_manager(params=None, *, stdout=sys.stdout, stderr=sys.stdout, set_redis_name_prefix=True):
+    def create_re_manager(params=None, *, stdout=sys.stdout, stderr=sys.stdout, set_storage_name_prefix=True):
         params = params or []
         _close()
-        _create(params, stdout=stdout, stderr=stderr, set_redis_name_prefix=set_redis_name_prefix)
+        _create(params, stdout=stdout, stderr=stderr, set_storage_name_prefix=set_storage_name_prefix)
         return re["re"]
 
     yield create_re_manager

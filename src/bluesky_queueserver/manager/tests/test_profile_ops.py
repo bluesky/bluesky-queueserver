@@ -5316,6 +5316,8 @@ _stg_components = {
 _mtr_async_components = {
     "components": {
         "acceleration_time": {},
+        "motor_done_move": {},
+        "motor_stop": {},
         "user_readback": {},
         "user_setpoint": {},
         "velocity": {},

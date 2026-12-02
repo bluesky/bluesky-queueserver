@@ -760,6 +760,10 @@ Execution     The request initiates the sequence of closing the environment.
               'manager_state' is expected to have the value 'closing_environment'
               while operation is in progress and switch to 'idle' when the operation completes
               and 'worker_environment_exists' is set False if environment was closed successfully.
+              If 'atexit' handlers are registered in the worker environment, the operation
+              is completed only after all handlers are executed. A handler that never returns
+              blocks closing of the environment (use 'environment_destroy' to recover).
+              See :ref:`exit_handlers_in_startup_code`.
 ============  =========================================================================================
 
 
@@ -775,7 +779,8 @@ Description   Initiate the operation of destroying of the existing (unresponsive
               environment. The operation fails if there is no existing environment.
               The request is accepted by the server if status fields **worker_environment_exists** is
               *True* or **manager_state** is *'creating_environment'*, otherwise the request is
-              rejected.
+              rejected. The worker process is killed: 'atexit' handlers registered in the worker
+              environment are not executed and unprocessed buffered data may be lost.
 ------------  -----------------------------------------------------------------------------------------
 Parameters    **lock_key**: *str* (optional)
                   Lock key. The API fails if **the environment** is locked and no valid key is submitted

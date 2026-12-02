@@ -170,9 +170,12 @@ The changes introduced by uploaded scripts are lost once the environment is clos
 Similarly to opening the environment, the operation of closing or destroying the environment is initiated by sending
 :ref:`method_environment_close` or :ref:`method_environment_destroy` API requests and waiting for operation to
 complete. The :ref:`method_environment_close` API is intended for use during normal operation. The environment
-can be closed only if RE Manager is idle, i.e. no plans or tasks are currently executed. The operation of destroying
+can be closed only if RE Manager is idle, i.e. no plans or tasks are currently executed. Before the worker process
+exits, the ``atexit`` handlers registered in the worker environment (e.g. handlers that flush buffered data) are
+executed (see :ref:`exit_handlers_in_startup_code`). The operation of destroying
 the environment allows to recover RE Manager in case the environment is stuck (e.g. executing an infinite loop)
-by killing the worker process. The operation is unsafe and should be used only as a last resort.
+by killing the worker process. The operation is unsafe and should be used only as a last resort. Exit handlers are
+not executed when the environment is destroyed.
 
 See the tutorial :ref:`tutorial_opening_closing_re_worker_environment`.
 

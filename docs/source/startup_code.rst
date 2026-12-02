@@ -66,3 +66,43 @@ and whether the IPython features can be used.
     is_ipython_mode
     set_re_worker_active
     clear_re_worker_active
+
+
+.. _exit_handlers_in_startup_code:
+
+Exit Handlers (``atexit``)
+--------------------------
+
+Handlers registered with ``atexit.register()`` in startup code, uploaded scripts or modules imported
+in the worker environment are executed when the environment is closed. The handlers are executed
+after the worker exits the main loop and before the operation of closing the environment is completed,
+so RE Manager remains in ``closing_environment`` state until all handlers are completed. The handlers
+are executed in the reverse order of registration. Exceptions raised by handlers are printed and do not
+prevent execution of the remaining handlers or closing of the environment.
+
+This allows callbacks that process documents in background threads, such as ``TiledWriter`` wrapped
+in ``bluesky.callbacks.buffer.BufferingWrapper``, to complete processing of buffered documents before
+the worker process exits:
+
+.. code-block:: python
+
+    from bluesky.callbacks.buffer import BufferingWrapper
+    from bluesky_tiled_plugins import TiledWriter
+
+    tiled_writer = TiledWriter(tiled_writing_client, backup_directory=TILED_BACKUP_ROOT)
+
+    # 'BufferingWrapper' registers an 'atexit' handler, which processes the remaining
+    #   buffered documents when the environment is closed.
+    RE.subscribe(BufferingWrapper(tiled_writer))
+
+.. note::
+
+    Closing the environment is blocked until all exit handlers are completed. A handler that never
+    returns (e.g. waits for an unresponsive server without timeout) prevents the environment from
+    closing. Make sure that exit handlers complete in reasonable time. If the environment remains in
+    ``closing_environment`` state, use :ref:`method_environment_destroy` API to kill the worker process.
+
+.. warning::
+
+    Exit handlers are **not** executed if the environment is destroyed (:ref:`method_environment_destroy`)
+    or the worker process crashes or is killed. Documents remaining in the buffer are lost in this case.

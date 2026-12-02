@@ -122,8 +122,8 @@ class LogStreamHandler(logging.Handler):
     """
     Logging handler that publishes log records to the ``info`` channel under
     the ``"log_message"`` key. The message is formatted as
-    ``{"name": <logger name>, "level": <level name>, "message": <text>, "time": <timestamp>,
-    "module": <module>, "lineno": <line number>}``.
+    ``{"name": <logger name>, "level": <level name>, "levelno": <numeric level>, "message": <text>,
+    "time": <timestamp>, "module": <module>, "lineno": <line number>}``.
 
     Parameters
     ----------
@@ -140,6 +140,7 @@ class LogStreamHandler(logging.Handler):
             msg = {
                 "name": record.name,
                 "level": record.levelname,
+                "levelno": record.levelno,
                 "message": self.format(record),
                 "time": record.created,
                 "module": record.module,

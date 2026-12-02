@@ -1,3 +1,4 @@
+import logging
 import pprint
 import re
 import threading
@@ -381,11 +382,11 @@ def test_zmq_info_streaming_logs(tmp_path, re_manager_cmd, stream_logs):  # noqa
         records = [_["msg"][msg_key] for _ in rm_info.filter_msgs(msg_key)]
         records = [_ for _ in records if _["name"].startswith("qs_log_test")]
         if stream_logs:
-            assert [(_["name"], _["level"], _["message"]) for _ in records] == [
-                ("qs_log_test", "INFO", "msg-2"),
-                ("qs_log_test.child", "DEBUG", "msg-3"),
-                ("qs_log_test.child.sub", "WARNING", "msg-4"),
-                ("qs_log_test_other", "ERROR", "msg-5"),
+            assert [(_["name"], _["level"], _["levelno"], _["message"]) for _ in records] == [
+                ("qs_log_test", "INFO", logging.INFO, "msg-2"),
+                ("qs_log_test.child", "DEBUG", logging.DEBUG, "msg-3"),
+                ("qs_log_test.child.sub", "WARNING", logging.WARNING, "msg-4"),
+                ("qs_log_test_other", "ERROR", logging.ERROR, "msg-5"),
             ]
         else:
             assert records == []
@@ -460,7 +461,7 @@ def test_zmq_info_streaming_logs_bluesky(tmp_path, re_manager_cmd, stream_logs):
         if stream_logs:
             print(f"records = {pprint.pformat(records)}")
             records = [_ for _ in records if _["name"] == "bluesky" or _["name"].startswith("bluesky.")]
-            assert all(_["level"] in ("INFO", "WARNING", "ERROR", "CRITICAL") for _ in records)
+            assert all(_["levelno"] >= logging.INFO for _ in records)
             assert any(_["name"] == "bluesky" and _["message"].startswith("Executing plan") for _ in records)
             assert any(_["name"] == "bluesky.RE.state" for _ in records)
         else:

@@ -510,11 +510,11 @@ def test_setup_log_streaming_1():
         assert all(_["channel"] == "info" for _ in msgs)
         records = [_["msg"]["log_message"] for _ in msgs]
         records = [_ for _ in records if _["name"] in names]
-        assert [(_["name"], _["level"], _["message"]) for _ in records] == [
-            ("qs_ls_test", "INFO", "msg-2 2"),
-            ("qs_ls_test.child", "DEBUG", "msg-3"),
-            ("qs_ls_test.child.sub", "INFO", "msg-4"),
-            ("qs_ls_test_other", "ERROR", "msg-5"),
+        assert [(_["name"], _["level"], _["levelno"], _["message"]) for _ in records] == [
+            ("qs_ls_test", "INFO", logging.INFO, "msg-2 2"),
+            ("qs_ls_test.child", "DEBUG", logging.DEBUG, "msg-3"),
+            ("qs_ls_test.child.sub", "INFO", logging.INFO, "msg-4"),
+            ("qs_ls_test_other", "ERROR", logging.ERROR, "msg-5"),
         ]
         for r in records:
             assert isinstance(r["time"], float)
@@ -534,6 +534,42 @@ def test_setup_log_streaming_2():
     handlers = list(logging.getLogger().handlers)
     setup_log_streaming(msg_queue=None)
     assert logging.getLogger().handlers == handlers
+
+
+def test_setup_log_streaming_3():
+    """
+    ``setup_log_streaming``: messages with custom (unregistered) levels are published with
+    the generic level name and the correct numeric level.
+    """
+    name = "qs_ls_test_custom"
+    logger = logging.getLogger(name)
+    saved_level, saved_handlers = logger.level, list(logger.handlers)
+    root_handlers = list(logging.getLogger().handlers)
+
+    msg_queue = queue.Queue()
+    try:
+        logger.setLevel(logging.DEBUG)
+        setup_log_streaming(msg_queue=msg_queue)
+
+        logger.log(25, "msg-custom")
+        logger.debug("msg-debug")
+
+        msgs = []
+        while not msg_queue.empty():
+            msgs.append(msg_queue.get_nowait())
+
+        records = [_["msg"]["log_message"] for _ in msgs]
+        records = [_ for _ in records if _["name"] == name]
+        assert [(_["level"], _["levelno"], _["message"]) for _ in records] == [
+            ("Level 25", 25, "msg-custom"),
+            ("DEBUG", logging.DEBUG, "msg-debug"),
+        ]
+        # Filtering by a level cutoff
+        assert [_["message"] for _ in records if _["levelno"] >= logging.INFO] == ["msg-custom"]
+    finally:
+        logging.getLogger().handlers[:] = root_handlers
+        logger.setLevel(saved_level)
+        logger.handlers[:] = saved_handlers
 
 
 @pytest.mark.parametrize("zmq_encoding", ["json", "msgpack", None])

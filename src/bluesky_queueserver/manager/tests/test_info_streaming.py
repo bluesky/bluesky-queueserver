@@ -380,8 +380,8 @@ def test_zmq_info_streaming_logs(tmp_path, re_manager_cmd, stream_logs):  # noqa
         ttime.sleep(1)  # Allow the remaining messages to be delivered
 
         records = [_["msg"][msg_key] for _ in rm_info.filter_msgs(msg_key)]
-        records = [_ for _ in records if _["name"].startswith("qs_log_test")]
         if stream_logs:
+            records = [_ for _ in records if _["name"].startswith("qs_log_test")]
             assert [(_["name"], _["level"], _["levelno"], _["message"]) for _ in records] == [
                 ("qs_log_test", "INFO", logging.INFO, "msg-2"),
                 ("qs_log_test.child", "DEBUG", logging.DEBUG, "msg-3"),

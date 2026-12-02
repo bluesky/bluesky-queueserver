@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import multiprocessing
+import queue
 import sys
 import threading
 import time as ttime
@@ -17,6 +19,7 @@ from bluesky_queueserver.manager.output_streaming import (
     _ReceiveZMQStreamOutputAsync,
     push_info_to_msg_queue,
     setup_console_output_redirection,
+    setup_log_streaming,
 )
 
 
@@ -473,6 +476,100 @@ def test_push_info_to_msg_queue_1(zmq_encoding):
 
     pco.stop()
     ttime.sleep(1)
+
+
+def test_setup_log_streaming_1():
+    """
+    Test for ``setup_log_streaming``: the handler is attached to the root logger, messages from
+    all loggers are published once, logger levels configured in the environment are used and
+    not modified.
+    """
+    names = ["qs_ls_test", "qs_ls_test.child", "qs_ls_test.child.sub", "qs_ls_test_other"]
+    saved = {_: (logging.getLogger(_).level, list(logging.getLogger(_).handlers)) for _ in names}
+    root_handlers = list(logging.getLogger().handlers)
+
+    msg_queue = queue.Queue()
+    try:
+        logging.getLogger("qs_ls_test").setLevel(logging.INFO)
+        logging.getLogger("qs_ls_test.child").setLevel(logging.DEBUG)
+
+        setup_log_streaming(msg_queue=msg_queue)
+        assert logging.getLogger("qs_ls_test").level == logging.INFO
+        assert logging.getLogger("qs_ls_test.child").level == logging.DEBUG
+
+        logging.getLogger("qs_ls_test").debug("msg-1")
+        logging.getLogger("qs_ls_test").info("msg-2 %d", 2)
+        logging.getLogger("qs_ls_test.child").debug("msg-3")
+        logging.getLogger("qs_ls_test.child.sub").info("msg-4")
+        logging.getLogger("qs_ls_test_other").error("msg-5")
+
+        msgs = []
+        while not msg_queue.empty():
+            msgs.append(msg_queue.get_nowait())
+
+        assert all(_["channel"] == "info" for _ in msgs)
+        records = [_["msg"]["log_message"] for _ in msgs]
+        records = [_ for _ in records if _["name"] in names]
+        assert [(_["name"], _["level"], _["levelno"], _["message"]) for _ in records] == [
+            ("qs_ls_test", "INFO", logging.INFO, "msg-2 2"),
+            ("qs_ls_test.child", "DEBUG", logging.DEBUG, "msg-3"),
+            ("qs_ls_test.child.sub", "INFO", logging.INFO, "msg-4"),
+            ("qs_ls_test_other", "ERROR", logging.ERROR, "msg-5"),
+        ]
+        for r in records:
+            assert isinstance(r["time"], float)
+            assert r["module"] == "test_output_streaming"
+            assert isinstance(r["lineno"], int)
+    finally:
+        logging.getLogger().handlers[:] = root_handlers
+        for name, (level, handlers) in saved.items():
+            logging.getLogger(name).setLevel(level)
+            logging.getLogger(name).handlers[:] = handlers
+
+
+def test_setup_log_streaming_2():
+    """
+    ``setup_log_streaming``: no handlers are added if there is no queue.
+    """
+    handlers = list(logging.getLogger().handlers)
+    setup_log_streaming(msg_queue=None)
+    assert logging.getLogger().handlers == handlers
+
+
+def test_setup_log_streaming_3():
+    """
+    ``setup_log_streaming``: messages with custom (unregistered) levels are published with
+    the generic level name and the correct numeric level.
+    """
+    name = "qs_ls_test_custom"
+    logger = logging.getLogger(name)
+    saved_level, saved_handlers = logger.level, list(logger.handlers)
+    root_handlers = list(logging.getLogger().handlers)
+
+    msg_queue = queue.Queue()
+    try:
+        logger.setLevel(logging.DEBUG)
+        setup_log_streaming(msg_queue=msg_queue)
+
+        logger.log(25, "msg-custom")
+        logger.debug("msg-debug")
+
+        msgs = []
+        while not msg_queue.empty():
+            msgs.append(msg_queue.get_nowait())
+
+        records = [_["msg"]["log_message"] for _ in msgs]
+        records = [_ for _ in records if _["name"] == name]
+        assert [(_["level"], _["levelno"], _["message"]) for _ in records] == [
+            ("Level 25", 25, "msg-custom"),
+            ("DEBUG", logging.DEBUG, "msg-debug"),
+        ]
+        # Filtering by a level cutoff
+        assert [_["message"] for _ in records if _["levelno"] >= logging.INFO] == ["msg-custom"]
+    finally:
+        logging.getLogger().handlers[:] = root_handlers
+        logger.setLevel(saved_level)
+        logger.handlers[:] = saved_handlers
 
 
 @pytest.mark.parametrize("zmq_encoding", ["json", "msgpack", None])

@@ -70,7 +70,8 @@ for system monitoring on the same 0MQ PUB socket using the topic ``QS_info``. Th
 information currently includes:
 
 - RE Manager status;
-- device progress updates.
+- device progress updates;
+- log messages from the worker environment.
 
 Additional information may be added to the stream in the future. Clients are responsible for 
 selecting messages using the key name. System info streaming is disabled by default and must 
@@ -105,6 +106,40 @@ flag. A message with ``{"completed": true}`` is sent when the RunEngine finishes
 Device progress streaming is disabled by default and can be enabled using the
 ``--zmq-stream-device-progress`` CLI parameter of ``start-re-manager`` or 
 ``network/zmq_stream_device_progress`` parameter in the config file.
+
+Log messages (optional)
++++++++++++++++++++++++
+
+Log messages produced in the worker environment can be streamed under the ``log_message`` key.
+Each message contains the logger name, level name, numeric level, formatted message (including
+traceback, if any), timestamp, module name and line number::
+
+  {"time": <timestamp>, "msg": {"log_message": {"name": "bluesky", "level": "INFO", "levelno": 20,
+                                                "message": <text>, "time": <timestamp>,
+                                                "module": <module>, "lineno": <line>}}}
+
+Log streaming is disabled by default and can be enabled using the ``--zmq-stream-logs``
+CLI parameter of ``start-re-manager`` or ``network/zmq_stream_logs`` parameter in the config file.
+Log streaming requires ``--zmq-publish-info=ON``::
+
+  network:
+    zmq_publish_info: true
+    zmq_stream_logs: true
+
+If enabled, a handler is attached to the root logger of the worker environment. All log messages
+produced in the worker environment (startup code, plans, functions, and the libraries they use,
+such as ``bluesky`` and ``ophyd``) that pass the configured logger levels and reach the root logger
+are streamed. Messages of loggers with ``propagate=False`` are not streamed. Log messages of
+RE Manager itself (``bluesky_queueserver`` logger and the manager process) are not streamed.
+Output printed to the console (e.g. using ``print()``) is not included; it is available from
+the console output stream (see :ref:`subscribing_to_console_output`).
+
+RE Manager does not change logger levels: the levels configured in the worker environment
+(e.g. in startup code) determine which messages are streamed. Loggers that are not configured
+inherit the level of the root logger (typically ``WARNING``). Clients may filter the messages
+by logger name or level. Use ``levelno`` to filter by a level cutoff, e.g. ``levelno >= 30``
+(``logging.WARNING``) selects warnings and above. This also works for custom levels, which have
+names such as ``"Level 25"`` if no name was registered for them.
 
 
 The ``ReceiveSystemInfo`` class can be used in synchronous or thread-based applications to

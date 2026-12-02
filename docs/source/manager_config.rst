@@ -131,6 +131,9 @@ most of the supported parameters:
       zmq_info_addr: tcp://*:60625
       zmq_encoding: json
       zmq_publish_console: true
+      zmq_publish_info: true
+      zmq_stream_device_progress: false
+      zmq_stream_logs: false
       redis_addr: localhost:6379
     storage:
       backend: redis
@@ -198,7 +201,8 @@ Parameters that define for network settings used by RE Manager:
   or a string containing a public key (not recommended). The private key may also be set
   using environment variable ``QSERVER_ZMQ_PRIVATE_KEY_FOR_SERVER``.
 
-- ``zmq_info_addr`` - address of the 0MQ PUB-SUB socked used to publish console output. The address
+- ``zmq_info_addr`` - address of the 0MQ PUB-SUB socked used to publish console output and
+  system info (see :ref:`subscribing_to_system_info`). The address
   may also be passed using environment variable QSERVER_ZMQ_INFO_ADDRESS_FOR_SERVER or
   ``--zmq-info-addr`` CLI parameter. Address format: ``tcp://*:60625``.
 
@@ -209,6 +213,21 @@ Parameters that define for network settings used by RE Manager:
 - ``zmq_publish_console`` - enable or disable publishing console output to the socket set using
   ``zmq_info_addr``. Accepted values are ``true`` and ``false``. The value can also passed using
   ``--zmq-publish-console`` CLI parameter.
+
+- ``zmq_publish_info`` - enable or disable publishing system info (e.g. RE Manager status) to
+  the socket set using ``zmq_info_addr``. Accepted values are ``true`` and ``false``. The value
+  can also be passed using ``--zmq-publish-info`` CLI parameter. See :ref:`subscribing_to_system_info`
+  for details.
+
+- ``zmq_stream_device_progress`` - enable or disable streaming of device progress updates
+  (``device_progress`` key) to the info channel. The setting is ignored unless ``zmq_publish_info``
+  is enabled. Accepted values are ``true`` and ``false``. The value can also be passed using
+  ``--zmq-stream-device-progress`` CLI parameter.
+
+- ``zmq_stream_logs`` - enable or disable streaming of log messages from the worker environment
+  to the info channel (``log_message`` key). The setting is ignored unless ``zmq_publish_info``
+  is enabled. Accepted values are ``true`` and ``false``. The value can also be passed using
+  ``--zmq-stream-logs`` CLI parameter. See :ref:`subscribing_to_system_info` for details.
 
 - ``redis_addr`` - the address of Redis server, e.g. ``localhost``, ``127.0.0.1``, ``localhost:6379``.
   The address may also contain a Redis database number, e.g. ``localhost:6379/0``.

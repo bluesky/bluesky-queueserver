@@ -326,7 +326,8 @@ def unit_test_emit_log_messages():
     logging.getLogger("qs_log_test").info("msg-2")
     logging.getLogger("qs_log_test.child").debug("msg-3")
     logging.getLogger("qs_log_test.child.sub").warning("msg-4")
-    logging.getLogger("qs_log_test_other").error("msg-5")
+    logging.getLogger("qs_log_test.child.sub").debug("msg-5")
+    logging.getLogger("qs_log_test_other").error("msg-6")
 """
 
 
@@ -386,7 +387,8 @@ def test_zmq_info_streaming_logs(tmp_path, re_manager_cmd, stream_logs):  # noqa
                 ("qs_log_test", "INFO", logging.INFO, "msg-2"),
                 ("qs_log_test.child", "DEBUG", logging.DEBUG, "msg-3"),
                 ("qs_log_test.child.sub", "WARNING", logging.WARNING, "msg-4"),
-                ("qs_log_test_other", "ERROR", logging.ERROR, "msg-5"),
+                ("qs_log_test.child.sub", "DEBUG", logging.DEBUG, "msg-5"),
+                ("qs_log_test_other", "ERROR", logging.ERROR, "msg-6"),
             ]
         else:
             assert records == []

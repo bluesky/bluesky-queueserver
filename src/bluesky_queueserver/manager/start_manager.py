@@ -624,6 +624,20 @@ def start_manager():
         "environment variable, where the keys are separated by colons.",
     )
 
+    parser.add_argument(
+        "--permitted-re-metadata-update-keys",
+        dest="permitted_re_metadata_update_keys",
+        type=str,
+        nargs="+",
+        default=[],
+        help="A list of RE metadata keys that clients are permitted to update using 're_metadata_update' API. "
+        "Keys are configured in the form of unix paths, and recursively apply to all subkeys, e.g. '/key1' "
+        "permits updating 'key1' and all its subkeys, '/key1/subkey' permits updating only 'subkey' of 'key1' "
+        "and '/' permits updating all keys. By default, the list is empty and updating metadata is not "
+        "permitted. This parameter can also be set using QSERVER_PERMITTED_RE_METADATA_UPDATE_KEYS "
+        "environment variable, where the keys are separated by colons.",
+    )
+
     group_console_output = parser.add_argument_group(
         "Configure console output",
         "The arguments allow to configure printing and publishing of the console output\n"
@@ -842,6 +856,7 @@ def start_manager():
     config_worker["ipython_control_port"] = settings.ipython_control_port
     config_worker["ignore_invalid_plans"] = settings.ignore_invalid_plans
     config_worker["permitted_re_metadata_keys"] = settings.permitted_re_metadata_keys
+    config_worker["permitted_re_metadata_update_keys"] = settings.permitted_re_metadata_update_keys
     config_worker["zmq_stream_device_progress"] = settings.zmq_stream_device_progress and settings.zmq_publish_info
     config_worker["zmq_stream_logs"] = settings.zmq_stream_logs and settings.zmq_publish_info
 
@@ -896,6 +911,9 @@ def start_manager():
     config_manager["use_ipython_kernel"] = settings.use_ipython_kernel
 
     config_manager["lock_key_emergency"] = settings.emergency_lock_key
+
+    config_manager["permitted_re_metadata_keys"] = settings.permitted_re_metadata_keys
+    config_manager["permitted_re_metadata_update_keys"] = settings.permitted_re_metadata_update_keys
 
     wp = WatchdogProcess(
         config_worker=config_worker, config_manager=config_manager, msg_queue=msg_queue, log_level=log_level

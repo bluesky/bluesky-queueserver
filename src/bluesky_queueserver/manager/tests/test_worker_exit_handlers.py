@@ -145,4 +145,12 @@ atexit.register(lambda: time.sleep(1000))
 
     # Make sure that the environment can be opened again
     _open_environment()
+
+    # The environment must not be affected by the previous 'environment_destroy' request,
+    #   which takes up to 10 s to complete if the worker process does not exit.
+    ttime.sleep(11)
+    status = get_manager_status()
+    assert status["worker_environment_exists"] is True
+    assert status["manager_state"] == "idle"
+
     _destroy_environment()

@@ -533,12 +533,18 @@ class RunEngineManager(Process):
 
         self._fut_manager_task_completed = self._loop.create_future()
 
+        # If the environment is destroyed while it is being opened, the state of the environment
+        #   and RE Manager is managed by '_kill_re_worker_task()' and must not be changed here.
+        err_destroyed = "Opening of the environment was interrupted: the environment is destroyed"
+
         try:
             success = await self._watchdog_start_re_worker()
             if not success:
                 raise RuntimeError("Failed to create Worker process")
             logger.info("Waiting for RE worker to start ...")
             success = await self._fut_manager_task_completed  # TODO: timeout may be needed here
+            if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+                return False, err_destroyed
             if success:
                 self._environment_exists = True
                 self._re_pause_pending = False
@@ -557,6 +563,9 @@ class RunEngineManager(Process):
         except Exception as ex:
             logger.exception("Failed to start_Worker: %s", ex)
             success, err_msg = False, f"Failed to start_Worker {str(ex)}"
+
+        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+            return False, err_destroyed
 
         self._manager_state = MState.IDLE
         self._status_update()
@@ -614,7 +623,13 @@ class RunEngineManager(Process):
 
         self._fut_manager_task_completed = self._loop.create_future()
 
+        # If the environment is destroyed while it is being closed, the state of the environment
+        #   and RE Manager is managed by '_kill_re_worker_task()' and must not be changed here.
+        err_destroyed = "Closing of the environment was interrupted: the environment is destroyed"
+
         success, err_msg = await self._worker_command_close_env()
+        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+            return False, err_destroyed
         if success:
             # Wait for RE Worker to be prepared to close
             self._event_worker_closed = asyncio.Event()  # !!
@@ -624,6 +639,8 @@ class RunEngineManager(Process):
                 self._status_update()
 
             await self._fut_manager_task_completed  # TODO: timeout may be needed here
+            if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+                return False, err_destroyed
 
             if not await self._confirm_re_worker_exit():
                 success = False
@@ -632,6 +649,9 @@ class RunEngineManager(Process):
                 await self._task_results.clear_running_tasks()
         else:
             logger.error("Environment can not be closed: %s", err_msg)
+
+        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+            return False, err_destroyed
 
         self._manager_state = MState.IDLE
         self._running_task_uid = None
@@ -645,6 +665,11 @@ class RunEngineManager(Process):
         """
         if self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT):
             accepted, err_msg = True, ""
+            # Switch to 'destroying_environment' state before cancelling any pending operation of
+            #   opening/closing the environment. The cancelled tasks exit without changing the state
+            #   of the environment and RE Manager, which is managed by '_kill_re_worker_task()'.
+            self._manager_state = MState.DESTROYING_ENVIRONMENT
+            self._status_update()
             # Cancel any operation of opening/closing the environment
             if self._fut_manager_task_completed and not self._fut_manager_task_completed.done():
                 self._fut_manager_task_completed.set_result(False)

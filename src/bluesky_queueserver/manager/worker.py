@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 import copy
 import enum
 import json
@@ -1537,6 +1538,13 @@ class RunEngineWorker(Process):
         if not self._worker_shutdown_initiated:
             self._unexpected_shutdown = True
 
+        # The worker process exits via 'os._exit()', which skips 'atexit' handlers. Run the handlers
+        #   registered by startup code (e.g. 'BufferingWrapper.shutdown()', which flushes buffered
+        #   documents) before reporting that the environment is ready to be closed. RE Manager
+        #   waits for the 'closing' state without timeout, so slow handlers only delay closing.
+        logger.info("Running exit handlers ...")
+        atexit._run_exitfuncs()
+
         logger.info("Environment is waiting to be closed ...")
         self._env_state = EState.CLOSING
 
@@ -1721,6 +1729,11 @@ class RunEngineWorker(Process):
         Overrides the `run()` function of the `multiprocessing.Process` class. Called
         by the `start` method.
         """
+        # Handlers registered in the parent process (e.g. 'kill_all_processes' registered by
+        #   the watchdog) are inherited by the forked process, but must not be executed by the worker.
+        #   Only handlers registered in the worker process are executed during shutdown.
+        atexit._clear()
+
         setup_console_output_redirection(msg_queue=self._msg_queue)
         # No output should be printed directly on the screen
         sys.__stdout__, sys.__stderr__ = sys.stdout, sys.stderr

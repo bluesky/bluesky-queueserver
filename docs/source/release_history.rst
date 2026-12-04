@@ -22,6 +22,15 @@ Deprecated
   a warning is logged if they are used. The deprecated parameters are ignored if the respective
   new parameters are set.
 
+Fixed
+-----
+
+- ``atexit`` handlers registered in the worker environment (e.g. by startup code) are now executed
+  when the environment is closed. Previously the handlers were skipped, so documents buffered by
+  ``bluesky.callbacks.buffer.BufferingWrapper`` (e.g. wrapping ``TiledWriter``) could be lost
+  when the environment was closed. Closing of the environment is now completed only after all
+  handlers are executed (see :ref:`exit_handlers_in_startup_code`).
+
 v0.0.27 (2026-11-16)
 ====================
 

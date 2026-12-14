@@ -24,6 +24,14 @@ Added
   the respective config parameter ``operation/enable_script_upload`` and environment variable
   ``QSERVER_ENABLE_SCRIPT_UPLOAD``. If disabled, ``script_upload`` API requests are rejected.
 
+Changed
+-------
+
+- RE Manager fails to start if a boolean environment variable (``QSERVER_USE_IPYTHON_KERNEL``,
+  ``QSERVER_ENABLE_QUEUE`` or ``QSERVER_ENABLE_SCRIPT_UPLOAD``) is set to an empty or unsupported
+  value. Previously an empty value of ``QSERVER_USE_IPYTHON_KERNEL`` was interpreted as ``OFF``
+  and an unsupported value was ignored.
+
 Deprecated
 ----------
 

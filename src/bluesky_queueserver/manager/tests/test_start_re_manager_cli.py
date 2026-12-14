@@ -1697,3 +1697,29 @@ def test_cli_enable_script_upload_01(
     resp, _ = zmq_request("environment_close")
     assert resp["success"] is True, pprint.pformat(resp)
     assert wait_for_condition(time=5, condition=condition_environment_closed)
+
+
+# fmt: off
+@pytest.mark.parametrize("ev_name, cli_param", [
+    ("QSERVER_USE_IPYTHON_KERNEL", "--use-ipython-kernel=OFF"),
+    ("QSERVER_ENABLE_QUEUE", "--enable-queue=ON"),
+    ("QSERVER_ENABLE_SCRIPT_UPLOAD", "--enable-script-upload=ON"),
+])
+@pytest.mark.parametrize("ev_value", ["disabled", "2", "", " "])
+@pytest.mark.parametrize("pass_cli_param", [False, True])
+# fmt: on
+def test_cli_boolean_ev_invalid_01(monkeypatch, ev_name, cli_param, ev_value, pass_cli_param):
+    """
+    Boolean environment variables: RE Manager fails to start if the value of the variable is
+    empty or not supported, even if the parameter is also set using the CLI parameter.
+    """
+    monkeypatch.setenv(ev_name, ev_value)
+
+    params = ["start-re-manager"]
+    if pass_cli_param:
+        params.append(cli_param)
+
+    p = subprocess.run(params, capture_output=True, text=True, timeout=30)
+
+    assert p.returncode != 0
+    assert f"Environment variable {ev_name} has unsupported value {ev_value!r}" in p.stdout + p.stderr

@@ -163,8 +163,9 @@ parameter in the config file or the ``QSERVER_ENABLE_QUEUE=OFF`` environment var
 With the queue disabled, plans are run one at a time using :ref:`method_queue_item_execute`.
 Running plans can still be paused, resumed, stopped, aborted or halted, and completed
 plans are added to the plan history as usual. Requests that edit, start or stop the queue
-fail with the message *'Queue operations are disabled in server configuration'*.
-:ref:`method_queue_get` returns an empty queue, but still reports the currently running plan.
+fail with the message *'Queue operations are disabled in server configuration'*. Rejected
+requests are logged by RE Manager. :ref:`method_queue_get` returns an empty queue, but still
+reports the currently running plan.
 ``qsize`` returned by :ref:`method_queue_item_execute` is always 0.
 
 Blocked API: ``queue_mode_set``, ``queue_item_add``, ``queue_item_add_batch``, ``queue_item_update``,
@@ -191,8 +192,8 @@ environment. The API may be disabled using the ``--enable-script-upload=OFF`` pa
 ``start-re-manager``, the ``operation/enable_script_upload: false`` parameter in the config file
 or the ``QSERVER_ENABLE_SCRIPT_UPLOAD=OFF`` environment variable. With script upload disabled,
 ``script_upload`` requests fail with the message *'Script upload API is disabled in server
-configuration'*. The :ref:`method_environment_update` API does not execute user code and
-remains functional.
+configuration'*. Rejected requests are logged by RE Manager. The :ref:`method_environment_update`
+API does not execute user code and remains functional.
 
 .. warning::
 

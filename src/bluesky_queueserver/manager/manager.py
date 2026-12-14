@@ -3815,9 +3815,13 @@ class RunEngineManager(Process):
             params = msg.get("params", {})  # Optional
 
             if not self._enable_queue and method in self._queue_disabled_methods:
-                return {"success": False, "msg": "Queue operations are disabled in server configuration"}
+                msg_err = "Queue operations are disabled in server configuration"
+                logger.warning("Request %r is rejected: %s", method, msg_err)
+                return {"success": False, "msg": msg_err}
             if not self._enable_script_upload and method == "script_upload":
-                return {"success": False, "msg": "Script upload API is disabled in server configuration"}
+                msg_err = "Script upload API is disabled in server configuration"
+                logger.warning("Request %r is rejected: %s", method, msg_err)
+                return {"success": False, "msg": msg_err}
 
             handler_name = handler_dict[method]
             handler = getattr(self, handler_name)

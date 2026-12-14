@@ -1708,6 +1708,30 @@ def test_cli_enable_script_upload_01(
     assert wait_for_condition(time=5, condition=condition_environment_closed)
 
 
+def test_cli_disabled_api_logging_01(re_manager_cmd):  # noqa: F811
+    """
+    Requests rejected because queue operations or script upload are disabled in server
+    configuration are logged by RE Manager.
+    """
+    params = ["--enable-queue=OFF", "--enable-script-upload=OFF"]
+    re_manager = re_manager_cmd(params, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    resp, _ = zmq_request("queue_start")
+    assert resp["success"] is False, pprint.pformat(resp)
+    assert resp["msg"] == _msg_queue_disabled
+
+    resp, _ = zmq_request("script_upload", params={"script": "a = 10\n"})
+    assert resp["success"] is False, pprint.pformat(resp)
+    assert resp["msg"] == _msg_script_upload_disabled
+
+    p = re_manager._p
+    re_manager.stop_manager()
+    re_manager_stdout, _ = p.communicate()
+
+    assert f"Request 'queue_start' is rejected: {_msg_queue_disabled}" in re_manager_stdout
+    assert f"Request 'script_upload' is rejected: {_msg_script_upload_disabled}" in re_manager_stdout
+
+
 # fmt: off
 @pytest.mark.parametrize("ev_name, cli_param", [
     ("QSERVER_USE_IPYTHON_KERNEL", "--use-ipython-kernel=OFF"),

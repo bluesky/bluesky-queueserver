@@ -230,6 +230,7 @@ _key_mapping = {
     "user_group_permissions_reload": "operation/user_group_permissions_reload",
     "emergency_lock_key": "operation/emergency_lock_key",
     "enable_queue": "operation/enable_queue",
+    "enable_script_upload": "operation/enable_script_upload",
 }
 
 
@@ -617,6 +618,13 @@ class Settings:
             value_ev=os.environ.get("QSERVER_ENABLE_QUEUE", None),
             value_config=self._get_value_from_config("enable_queue"),
             value_cli=self._args_existing("enable_queue"),
+        )
+
+        self._settings["enable_script_upload"] = self._get_param_boolean(
+            value_default=args.enable_script_upload,
+            value_ev=os.environ.get("QSERVER_ENABLE_SCRIPT_UPLOAD", None),
+            value_config=self._get_value_from_config("enable_script_upload"),
+            value_cli=self._args_existing("enable_script_upload"),
         )
 
     def __getattr__(self, attr):

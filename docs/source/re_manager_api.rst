@@ -1767,6 +1767,8 @@ Description   Upload and execute script in RE Worker namespace. The script may a
               if the script was loaded correctly. Note, that if the task fails, the script is
               still executed to the point where the exception is raised and the respective changes
               to the environment are applied.
+
+              The API may be disabled in RE Manager configuration (see :ref:`script_upload_disabled`).
 ------------  -----------------------------------------------------------------------------------------
 Parameters    **script**: *str*
                   The string that contains the Python script. The rules for the script are the same

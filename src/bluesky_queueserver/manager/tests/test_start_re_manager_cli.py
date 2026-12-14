@@ -496,6 +496,7 @@ def _get_expected_settings_default_1(_1, _2):
         "demo_mode": True,
         "emergency_lock_key": None,
         "enable_queue": True,
+        "enable_script_upload": True,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ignore_invalid_plans": False,
         "ipython_dir": ipython_dir,
@@ -579,6 +580,7 @@ operation:
   user_group_permissions_reload: ON_REQUEST
   emergency_lock_key: different_lock_key
   enable_queue: false
+  enable_script_upload: false
 """
     use_ip_kernel = "true" if use_ipykernel_for_tests() else "false"
     return s.format(
@@ -609,6 +611,7 @@ def _get_expected_settings_config_2(file_dir, ip_con_dir):
         "demo_mode": False,
         "emergency_lock_key": "different_lock_key",
         "enable_queue": False,
+        "enable_script_upload": False,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ipython_dir": ipython_dir,
         "device_max_depth": 2,
@@ -664,6 +667,7 @@ def _get_cli_params_3(file_dir):
         "--device-max-depth=5",
         "--ignore-invalid-plans=ON",
         "--enable-queue=ON",
+        "--enable-script-upload=ON",
         f"--use-ipython-kernel={use_ip_kernel}",
         "--ipython-kernel-ip=127.0.0.1",
         "--ipython-matplotlib=qt",
@@ -712,6 +716,7 @@ def _get_expected_settings_params_3(file_dir, _):
         "demo_mode": False,
         "emergency_lock_key": "different_lock_key",
         "enable_queue": True,
+        "enable_script_upload": True,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ipython_dir": ipython_dir,
         "device_max_depth": 5,
@@ -1607,3 +1612,86 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
     resp, _ = zmq_request("queue_get")
     assert resp["success"] is True, pprint.pformat(resp)
     assert [_["name"] for _ in resp["items"]] == [_plan1["name"], _plan2["name"]]
+
+
+_msg_script_upload_disabled = "Script upload API is disabled in server configuration"
+
+
+# fmt: off
+@pytest.mark.parametrize("option, script_upload_enabled", [
+    (None, True),
+    ("cli_on", True),
+    ("cli_off", False),
+    ("ev_on", True),
+    ("ev_off", False),
+    ("config_on", True),
+    ("config_off", False),
+    ("config_off_cli_on", True),
+    ("config_on_ev_off", True),
+])
+# fmt: on
+def test_cli_enable_script_upload_01(
+    tmp_path, monkeypatch, re_manager_cmd, option, script_upload_enabled  # noqa: F811
+):
+    """
+    CLI parameter '--enable-script-upload', config parameter 'operation/enable_script_upload' and
+    environment variable 'QSERVER_ENABLE_SCRIPT_UPLOAD': check that 'script_upload' API is rejected
+    if script upload is disabled and 'environment_update' API remains functional.
+    """
+    params = []
+
+    def set_config(value):
+        config_path = os.path.join(tmp_path, "config.yml")
+        with open(config_path, "w") as f:
+            f.write(f"operation:\n  enable_script_upload: {value}\n")
+        params.append(f"--config={config_path}")
+
+    if option == "cli_on":
+        params.append("--enable-script-upload=ON")
+    elif option == "cli_off":
+        params.append("--enable-script-upload=OFF")
+    elif option == "ev_on":
+        monkeypatch.setenv("QSERVER_ENABLE_SCRIPT_UPLOAD", "ON")
+    elif option == "ev_off":
+        monkeypatch.setenv("QSERVER_ENABLE_SCRIPT_UPLOAD", "OFF")
+    elif option == "config_on":
+        set_config("true")
+    elif option == "config_off":
+        set_config("false")
+    elif option == "config_off_cli_on":
+        set_config("false")
+        params.append("--enable-script-upload=ON")
+    elif option == "config_on_ev_off":
+        set_config("true")
+        monkeypatch.setenv("QSERVER_ENABLE_SCRIPT_UPLOAD", "OFF")
+    elif option is not None:
+        assert False, f"Unknown option: {option!r}"
+
+    re_manager_cmd(params)
+
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    resp, _ = zmq_request("script_upload", params={"script": "a = 10\n"})
+    if script_upload_enabled:
+        assert resp["success"] is True, pprint.pformat(resp)
+        result = wait_for_task_result(10, resp["task_uid"])
+        assert result["success"] is True, pprint.pformat(result)
+    else:
+        assert resp["success"] is False, pprint.pformat(resp)
+        assert resp["msg"] == _msg_script_upload_disabled
+        assert resp.keys() == {"success", "msg"}
+
+    assert wait_for_condition(time=10, condition=condition_manager_idle)
+
+    resp, _ = zmq_request("environment_update")
+    assert resp["success"] is True, pprint.pformat(resp)
+    result = wait_for_task_result(10, resp["task_uid"])
+    assert result["success"] is True, pprint.pformat(result)
+
+    assert wait_for_condition(time=10, condition=condition_manager_idle)
+
+    resp, _ = zmq_request("environment_close")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=5, condition=condition_environment_closed)

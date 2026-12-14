@@ -176,6 +176,27 @@ again once the queue is re-enabled. Client applications can check the ``queue_en
 parameter of RE Manager status to find out whether the queue is available.
 
 
+.. _script_upload_disabled:
+
+Disabling Script Upload
+-----------------------
+
+The :ref:`method_script_upload` API allows clients to execute arbitrary code in the worker
+environment. The API may be disabled using the ``--enable-script-upload=OFF`` parameter of
+``start-re-manager``, the ``operation/enable_script_upload: false`` parameter in the config file
+or the ``QSERVER_ENABLE_SCRIPT_UPLOAD=OFF`` environment variable. With script upload disabled,
+``script_upload`` requests fail with the message *'Script upload API is disabled in server
+configuration'*. The :ref:`method_environment_update` API does not execute user code and
+remains functional.
+
+.. warning::
+
+  ``script_upload`` is the only API that allows execution of arbitrary code. The API is enabled
+  by default. It should not be directly accessible by remote users and autonomous users. It is
+  recommended to disable the API if it is not used in the experiment control workflow and 
+  higher level secure access measures are not implemented.
+
+
 .. _remote_monitoring_of_console_output:
 
 Remote Monitoring of Console Output

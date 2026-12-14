@@ -20,6 +20,10 @@ Added
   the queue in persistent storage are preserved. ``queue_item_execute`` API remains functional.
   New ``queue_enabled`` status parameter indicates if queue operations are enabled.
 
+- New CLI parameter ``--enable-script-upload`` (``ON``/``OFF``, default ``ON``) of ``start-re-manager``,
+  the respective config parameter ``operation/enable_script_upload`` and environment variable
+  ``QSERVER_ENABLE_SCRIPT_UPLOAD``. If disabled, ``script_upload`` API requests are rejected.
+
 Deprecated
 ----------
 

@@ -296,6 +296,7 @@ class RunEngineManager(Process):
 
         self._use_ipython_kernel = config["use_ipython_kernel"]
         self._enable_queue = config.get("enable_queue", True)
+        self._enable_script_upload = config.get("enable_script_upload", True)
 
         # Note: 'self._config' is a private attribute of 'multiprocessing.Process'. Overriding
         #   this variable may lead to unpredictable and hard to debug issues.
@@ -3805,6 +3806,8 @@ class RunEngineManager(Process):
 
             if not self._enable_queue and method in self._queue_disabled_methods:
                 return {"success": False, "msg": "Queue operations are disabled in server configuration"}
+            if not self._enable_script_upload and method == "script_upload":
+                return {"success": False, "msg": "Script upload API is disabled in server configuration"}
 
             handler_name = handler_dict[method]
             handler = getattr(self, handler_name)

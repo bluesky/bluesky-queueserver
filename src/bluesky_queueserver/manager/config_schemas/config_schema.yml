@@ -345,3 +345,5 @@ properties:
         type: string
       enable_queue:
         type: boolean
+      enable_script_upload:
+        type: boolean

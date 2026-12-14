@@ -458,6 +458,18 @@ def start_manager():
     )
 
     parser.add_argument(
+        "--enable-script-upload",
+        dest="enable_script_upload",
+        type=str,
+        choices=["ON", "OFF"],
+        default="ON",
+        help="Enable (ON) or disable (OFF) 'script_upload' API. The API allows clients to execute "
+        "arbitrary code in the worker environment and should be enabled only when access to it is "
+        "properly secured and managed. The parameter can be also set using QSERVER_ENABLE_SCRIPT_UPLOAD "
+        "environment variable (default: %(default)s).",
+    )
+
+    parser.add_argument(
         "--redis-addr",
         dest="redis_addr",
         type=str,
@@ -908,6 +920,7 @@ def start_manager():
 
     config_manager["use_ipython_kernel"] = settings.use_ipython_kernel
     config_manager["enable_queue"] = settings.enable_queue
+    config_manager["enable_script_upload"] = settings.enable_script_upload
 
     config_manager["lock_key_emergency"] = settings.emergency_lock_key
 

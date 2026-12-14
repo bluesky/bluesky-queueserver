@@ -194,7 +194,7 @@ remains functional.
 
   ``script_upload`` is the only API that accepts code from the remote client. The API is enabled
   by default. It should not be directly accessible by remote users and autonomous users. It is
-  recommended to disable the API if it is not used in the experiment control workflow and 
+  recommended to disable the API if it is not used in the experiment control workflow and
   higher level secure access measures are not implemented.
 
 

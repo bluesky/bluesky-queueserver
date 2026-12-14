@@ -214,7 +214,7 @@ Other Configuration Parameters
                           [--update-existing-plans-devices {NEVER,ENVIRONMENT_OPEN,ALWAYS}]
                           [--user-group-permissions USER_GROUP_PERMISSIONS_PATH]
                           [--user-group-permissions-reload {NEVER,ON_REQUEST,ON_STARTUP}]
-                          [--enable-queue {ON,OFF}] 
+                          [--enable-queue {ON,OFF}]
                           [--enable-script-upload {ON,OFF}]
                           [--redis-addr REDIS_ADDR] [--redis-name-prefix REDIS_NAME_PREFIX]
                           [--storage-backend {redis,sqlite}] [--sqlite-path SQLITE_PATH]

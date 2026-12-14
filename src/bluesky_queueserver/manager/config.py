@@ -229,6 +229,7 @@ _key_mapping = {
     "update_existing_plans_devices": "operation/update_existing_plans_and_devices",
     "user_group_permissions_reload": "operation/user_group_permissions_reload",
     "emergency_lock_key": "operation/emergency_lock_key",
+    "enable_queue": "operation/enable_queue",
 }
 
 
@@ -609,6 +610,13 @@ class Settings:
         self._settings["emergency_lock_key"] = self._get_param(
             value_ev=os.environ.get("QSERVER_EMERGENCY_LOCK_KEY_FOR_SERVER", None),
             value_config=self._get_value_from_config("emergency_lock_key"),
+        )
+
+        self._settings["enable_queue"] = self._get_param_boolean(
+            value_default=args.enable_queue,
+            value_ev=os.environ.get("QSERVER_ENABLE_QUEUE", None),
+            value_config=self._get_value_from_config("enable_queue"),
+            value_cli=self._args_existing("enable_queue"),
         )
 
     def __getattr__(self, attr):

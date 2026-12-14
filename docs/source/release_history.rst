@@ -13,6 +13,13 @@ Added
   ``qserver-clear-lock``. The parameter sets the prefix for the names of keys used by RE Manager
   in persistent storage and is used with both Redis and SQLite storage backends.
 
+- New CLI parameter ``--enable-queue`` (``ON``/``OFF``, default ``ON``) of ``start-re-manager``,
+  the respective config parameter ``operation/enable_queue`` and environment variable
+  ``QSERVER_ENABLE_QUEUE``. If queue operations are disabled, API requests for editing, starting
+  and stopping the queue are rejected, ``queue_get`` returns an empty queue and the contents of
+  the queue in persistent storage are preserved. ``queue_item_execute`` API remains functional.
+  New ``queue_enabled`` status parameter indicates if queue operations are enabled.
+
 Deprecated
 ----------
 

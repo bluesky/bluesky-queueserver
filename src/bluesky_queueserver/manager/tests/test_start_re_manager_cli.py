@@ -22,7 +22,9 @@ from .common import (
     condition_environment_closed,
     condition_environment_created,
     condition_manager_idle,
+    condition_manager_paused,
     condition_queue_processing_finished,
+    condition_worker_executing_plan,
     copy_default_profile_collection,
     create_test_plan_queue,
     get_manager_status,
@@ -493,6 +495,7 @@ def _get_expected_settings_default_1(_1, _2):
         "console_logging_level": 10,
         "demo_mode": True,
         "emergency_lock_key": None,
+        "enable_queue": True,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ignore_invalid_plans": False,
         "ipython_dir": ipython_dir,
@@ -575,6 +578,7 @@ operation:
   update_existing_plans_and_devices: ALWAYS
   user_group_permissions_reload: ON_REQUEST
   emergency_lock_key: different_lock_key
+  enable_queue: false
 """
     use_ip_kernel = "true" if use_ipykernel_for_tests() else "false"
     return s.format(
@@ -604,6 +608,7 @@ def _get_expected_settings_config_2(file_dir, ip_con_dir):
         "console_logging_level": 10,
         "demo_mode": False,
         "emergency_lock_key": "different_lock_key",
+        "enable_queue": False,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ipython_dir": ipython_dir,
         "device_max_depth": 2,
@@ -658,6 +663,7 @@ def _get_cli_params_3(file_dir):
         "--storage-name-prefix=qs_unit_tests3",
         "--device-max-depth=5",
         "--ignore-invalid-plans=ON",
+        "--enable-queue=ON",
         f"--use-ipython-kernel={use_ip_kernel}",
         "--ipython-kernel-ip=127.0.0.1",
         "--ipython-matplotlib=qt",
@@ -705,6 +711,7 @@ def _get_expected_settings_params_3(file_dir, _):
         "console_logging_level": 10,
         "demo_mode": False,
         "emergency_lock_key": "different_lock_key",
+        "enable_queue": True,
         "existing_plans_and_devices_path": existing_plans_and_devices_path,
         "ipython_dir": ipython_dir,
         "device_max_depth": 5,
@@ -1408,3 +1415,195 @@ def test_cli_ignore_invalid_plans_02(tmp_path, re_manager_cmd, ignore_invalid_pl
     assert resp9["msg"] == ""
 
     assert wait_for_condition(time=3, condition=condition_environment_closed)
+
+
+_msg_queue_disabled = "Queue operations are disabled in server configuration"
+
+# Requests for the API that are disabled if queue operations are disabled
+_queue_disabled_requests = [
+    ("queue_mode_set", {"mode": "default"}),
+    ("queue_item_add", {"item": _plan1, "user": _user, "user_group": _user_group}),
+    ("queue_item_add_batch", {"items": [_plan1], "user": _user, "user_group": _user_group}),
+    ("queue_item_update", {"item": _plan1, "user": _user, "user_group": _user_group}),
+    ("queue_item_get", {}),
+    ("queue_item_remove", {}),
+    ("queue_item_remove_batch", {"uids": []}),
+    ("queue_item_move", {"pos": 0, "pos_dest": 1}),
+    ("queue_item_move_batch", {"uids": [], "pos_dest": "front"}),
+    ("queue_clear", {}),
+    ("queue_start", {}),
+    ("queue_stop", {}),
+    ("queue_stop_cancel", {}),
+    ("queue_autostart", {"enable": True}),
+]
+
+
+# fmt: off
+@pytest.mark.parametrize("option, queue_enabled", [
+    (None, True),
+    ("cli_on", True),
+    ("cli_off", False),
+    ("ev_on", True),
+    ("ev_off", False),
+    ("config_on", True),
+    ("config_off", False),
+    ("config_off_cli_on", True),
+    ("config_on_ev_off", True),
+])
+# fmt: on
+def test_cli_enable_queue_01(tmp_path, monkeypatch, re_manager_cmd, option, queue_enabled):  # noqa: F811
+    """
+    CLI parameter '--enable-queue', config parameter 'operation/enable_queue' and environment
+    variable 'QSERVER_ENABLE_QUEUE': check that the value is set correctly and the queue API
+    are rejected if the queue operations are disabled.
+    """
+    params = []
+
+    def set_config(value):
+        config_path = os.path.join(tmp_path, "config.yml")
+        with open(config_path, "w") as f:
+            f.write(f"operation:\n  enable_queue: {value}\n")
+        params.append(f"--config={config_path}")
+
+    if option == "cli_on":
+        params.append("--enable-queue=ON")
+    elif option == "cli_off":
+        params.append("--enable-queue=OFF")
+    elif option == "ev_on":
+        monkeypatch.setenv("QSERVER_ENABLE_QUEUE", "ON")
+    elif option == "ev_off":
+        monkeypatch.setenv("QSERVER_ENABLE_QUEUE", "OFF")
+    elif option == "config_on":
+        set_config("true")
+    elif option == "config_off":
+        set_config("false")
+    elif option == "config_off_cli_on":
+        set_config("false")
+        params.append("--enable-queue=ON")
+    elif option == "config_on_ev_off":
+        set_config("true")
+        monkeypatch.setenv("QSERVER_ENABLE_QUEUE", "OFF")
+    elif option is not None:
+        assert False, f"Unknown option: {option!r}"
+
+    re_manager_cmd(params)
+
+    status = get_manager_status()
+    assert status["queue_enabled"] is queue_enabled
+
+    for method, request_params in _queue_disabled_requests:
+        resp, _ = zmq_request(method, params=request_params)
+        if queue_enabled:
+            assert resp["msg"] != _msg_queue_disabled, (method, resp)
+        else:
+            assert resp["success"] is False, (method, resp)
+            assert resp["msg"] == _msg_queue_disabled, (method, resp)
+
+    if queue_enabled:
+        # Disable autostart (enabled by one of the requests)
+        resp, _ = zmq_request("queue_autostart", params={"enable": False})
+        assert resp["success"] is True, pprint.pformat(resp)
+
+    resp, _ = zmq_request("queue_get")
+    assert resp["success"] is True, pprint.pformat(resp)
+
+    status = get_manager_status()
+    assert status["queue_autostart_enabled"] is False
+    assert status["queue_stop_pending"] is False
+
+
+def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
+    """
+    CLI parameter '--enable-queue': the contents of the queue in persistent storage are preserved
+    if queue operations are disabled, 'queue_get' returns an empty queue, 'status' reports
+    zero items in the queue. 'queue_item_execute' and RE control API remain functional.
+    """
+    re = re_manager_cmd()
+
+    for plan in (_plan1, _plan2):
+        resp, _ = zmq_request("queue_item_add", params={"item": plan, "user": _user, "user_group": _user_group})
+        assert resp["success"] is True, pprint.pformat(resp)
+
+    status = get_manager_status()
+    assert status["queue_enabled"] is True
+    assert status["items_in_queue"] == 2
+
+    # Restart the manager with disabled queue
+    re.stop_manager(cleanup=False)
+    re.start_manager(params=["--enable-queue=OFF"], cleanup=False)
+    assert wait_for_condition(time=10, condition=condition_manager_idle)
+
+    status = get_manager_status()
+    assert status["queue_enabled"] is False
+    assert status["items_in_queue"] == 0
+
+    resp, _ = zmq_request("queue_get")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert resp["items"] == []
+    assert resp["running_item"] == {}
+
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    # Execute a plan, pause and resume it
+    resp, _ = zmq_request("queue_item_execute", params={"item": _plan3, "user": _user, "user_group": _user_group})
+    assert resp["success"] is True, pprint.pformat(resp)
+    item_uid = resp["item"]["item_uid"]
+
+    assert wait_for_condition(time=5, condition=condition_worker_executing_plan)
+
+    resp, _ = zmq_request("queue_get")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert resp["items"] == []
+    assert resp["running_item"]["item_uid"] == item_uid
+
+    resp, _ = zmq_request("re_pause", params={"option": "immediate"})
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=5, condition=condition_manager_paused)
+
+    resp, _ = zmq_request("re_resume")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=20, condition=condition_manager_idle)
+
+    # Execute a plan and stop it
+    resp, _ = zmq_request("queue_item_execute", params={"item": _plan3, "user": _user, "user_group": _user_group})
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=5, condition=condition_worker_executing_plan)
+
+    resp, _ = zmq_request("re_pause", params={"option": "immediate"})
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=5, condition=condition_manager_paused)
+
+    resp, _ = zmq_request("re_stop")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=10, condition=condition_manager_idle)
+
+    resp, _ = zmq_request("history_get")
+    assert resp["success"] is True, pprint.pformat(resp)
+    history = resp["items"]
+    assert len(history) == 2
+    assert history[0]["item_uid"] == item_uid
+    assert history[0]["result"]["exit_status"] == "completed"
+    assert history[1]["result"]["exit_status"] == "stopped"
+
+    status = get_manager_status()
+    assert status["items_in_queue"] == 0
+    assert status["items_in_history"] == 2
+
+    resp, _ = zmq_request("environment_close")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=5, condition=condition_environment_closed)
+
+    # Restart the manager with enabled queue: the queue must be unchanged
+    re.stop_manager(cleanup=False)
+    re.start_manager(params=["--enable-queue=ON"], cleanup=False)
+    assert wait_for_condition(time=10, condition=condition_manager_idle)
+
+    status = get_manager_status()
+    assert status["queue_enabled"] is True
+    assert status["items_in_queue"] == 2
+
+    resp, _ = zmq_request("queue_get")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert [_["name"] for _ in resp["items"]] == [_plan1["name"], _plan2["name"]]

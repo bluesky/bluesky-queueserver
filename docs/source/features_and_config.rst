@@ -150,6 +150,32 @@ which could be copied to the directory containing startup files and then modifie
 to the project needs.
 
 
+.. _queue_operations_disabled:
+
+Running RE Manager Without the Queue
+------------------------------------
+
+Some workflows don't need the plan queue, e.g. agentic workflows where an agent starts
+each plan in response to acquired data. In this case queue operations can be disabled using
+the ``--enable-queue=OFF`` parameter of ``start-re-manager``, the ``operation/enable_queue: false``
+parameter in the config file or the ``QSERVER_ENABLE_QUEUE=OFF`` environment variable.
+
+With the queue disabled, plans are run one at a time using :ref:`method_queue_item_execute`.
+Running plans can still be paused, resumed, stopped, aborted or halted, and completed
+plans are added to the plan history as usual. Requests that edit, start or stop the queue
+fail with the message *'Queue operations are disabled in server configuration'*.
+:ref:`method_queue_get` returns an empty queue, but still reports the currently running plan.
+
+Blocked API: ``queue_mode_set``, ``queue_item_add``, ``queue_item_add_batch``, ``queue_item_update``,
+``queue_item_get``, ``queue_item_remove``, ``queue_item_remove_batch``, ``queue_item_move``,
+``queue_item_move_batch``, ``queue_clear``, ``queue_start``, ``queue_stop``, ``queue_stop_cancel``,
+``queue_autostart``.
+
+Items that were in the queue before it was disabled are kept in storage and become available
+again once the queue is re-enabled. Client applications can check the ``queue_enabled``
+parameter of RE Manager status to find out whether the queue is available.
+
+
 .. _remote_monitoring_of_console_output:
 
 Remote Monitoring of Console Output

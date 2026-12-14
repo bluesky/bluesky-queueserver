@@ -445,6 +445,19 @@ def start_manager():
     )
 
     parser.add_argument(
+        "--enable-queue",
+        dest="enable_queue",
+        type=str,
+        choices=["ON", "OFF"],
+        default="ON",
+        help="Enable (ON) or disable (OFF) queue operations. If disabled, API requests for editing, "
+        "starting and stopping the queue are rejected and 'queue_get' returns an empty queue. "
+        "The contents of the queue in persistent storage are preserved. The 'queue_item_execute' API "
+        "remains functional. The parameter can be also set using QSERVER_ENABLE_QUEUE environment "
+        "variable (default: %(default)s).",
+    )
+
+    parser.add_argument(
         "--redis-addr",
         dest="redis_addr",
         type=str,
@@ -894,6 +907,7 @@ def start_manager():
     config_manager["sqlite_path"] = settings.sqlite_path
 
     config_manager["use_ipython_kernel"] = settings.use_ipython_kernel
+    config_manager["enable_queue"] = settings.enable_queue
 
     config_manager["lock_key_emergency"] = settings.emergency_lock_key
 

@@ -82,6 +82,9 @@ Several parameters can be passed to RE Manager using environment variables:
   - ``QSERVER_PERMITTED_RE_METADATA_KEYS`` - a list of permitted RE metadata keys separated by
     colons. Only the keys in the list are selected from ``RE.md`` and returned by *re_metadata* API.
 
+  - ``QSERVER_ENABLE_QUEUE`` - enables or disables queue operations. Boolean value.
+    See ``enable_queue`` parameter in the :ref:`operation <config_file_operation>` section.
+
   - ``QSERVER_USE_IPYTHON_KERNEL`` - tells RE Manager whether to start tbe worker in IPython mode
     (start IPython kernel) or use plain Python worker. Boolean value.
 
@@ -150,6 +153,7 @@ most of the supported parameters:
       update_existing_plans_and_devices: ENVIRONMENT_OPEN
       user_group_permissions_reload: ON_REQUEST
       emergency_lock_key: custom_lock_key
+      enable_queue: true
     worker:
       use_ipython_kernel: true
       ipython_kernel_ip: auto
@@ -282,6 +286,8 @@ startup
     The value may also be passed using ``--user-group-permissions`` CLI parameter.
 
 
+.. _config_file_operation:
+
 operation
 +++++++++
 
@@ -311,6 +317,14 @@ The parameters that define run-time behavior of RE Manager:
 - ``emergency_lock_key`` - emergency lock key used to unlock RE Manager if the lock key set by
   a user is lost. The key may also be set using environment variable
   ``QSERVER_EMERGENCY_LOCK_KEY_FOR_SERVER``.
+
+- ``enable_queue`` - enables (``true``, default) or disables (``false``) queue operations.
+  If queue operations are disabled, API requests for editing, starting and stopping the queue
+  are rejected, ``queue_get`` API returns an empty queue and ``items_in_queue`` status parameter
+  is always 0. The contents of the queue in persistent storage are preserved. The
+  ``queue_item_execute`` API remains functional. The value may also be set using
+  ``--enable-queue`` CLI parameter or ``QSERVER_ENABLE_QUEUE`` environment variable.
+  See :ref:`queue_operations_disabled` for details.
 
 .. _config_file_worker:
 

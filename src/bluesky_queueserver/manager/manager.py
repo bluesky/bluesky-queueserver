@@ -295,6 +295,7 @@ class RunEngineManager(Process):
         self._comm_to_worker = None
 
         self._use_ipython_kernel = config["use_ipython_kernel"]
+        self._enable_queue = config.get("enable_queue", True)
 
         # Note: 'self._config' is a private attribute of 'multiprocessing.Process'. Overriding
         #   this variable may lead to unpredictable and hard to debug issues.
@@ -421,12 +422,13 @@ class RunEngineManager(Process):
         self._status = {
             "msg": f"RE Manager v{qserver_version}",
             "time": self._get_timestamp_iso8601(),
-            "items_in_queue": self._plan_queue.get_queue_size(),
+            "items_in_queue": self._plan_queue.get_queue_size() if self._enable_queue else 0,
             "items_in_history": self._plan_queue.get_history_size(),
             "running_item_uid": running_item_info["item_uid"] if running_item_info else None,
             "manager_state": self._manager_state.value,
             "queue_stop_pending": self.queue_stop_pending,
             "queue_autostart_enabled": self.queue_autostart_enabled,
+            "queue_enabled": self._enable_queue,
             "worker_environment_exists": self._environment_exists,
             "worker_environment_state": env_state,  # State of the worker environment
             "worker_background_tasks": background_tasks,  # The number of background tasks
@@ -2171,6 +2173,8 @@ class RunEngineManager(Process):
             self._check_request_for_unsupported_params(request=request, param_names=supported_param_names)
 
             plan_queue, running_item, plan_queue_uid = await self._plan_queue.get_queue_full()
+            if not self._enable_queue:
+                plan_queue = []
             success, msg = True, ""
         except Exception as ex:
             plan_queue = []
@@ -3711,6 +3715,24 @@ class RunEngineManager(Process):
 
         return {"success": success, "msg": msg}
 
+    # API that are rejected if queue operations are disabled in server configuration
+    _queue_disabled_methods = {
+        "queue_mode_set",
+        "queue_item_add",
+        "queue_item_add_batch",
+        "queue_item_update",
+        "queue_item_get",
+        "queue_item_remove",
+        "queue_item_remove_batch",
+        "queue_item_move",
+        "queue_item_move_batch",
+        "queue_clear",
+        "queue_start",
+        "queue_stop",
+        "queue_stop_cancel",
+        "queue_autostart",
+    }
+
     async def _zmq_execute(self, msg):
         handler_dict = {
             "ping": "_ping_handler",
@@ -3780,6 +3802,9 @@ class RunEngineManager(Process):
 
             method = msg["method"]  # Required
             params = msg.get("params", {})  # Optional
+
+            if not self._enable_queue and method in self._queue_disabled_methods:
+                return {"success": False, "msg": "Queue operations are disabled in server configuration"}
 
             handler_name = handler_dict[method]
             handler = getattr(self, handler_name)
@@ -3876,13 +3901,17 @@ class RunEngineManager(Process):
         queue_stop_pending_redis = await self._plan_queue.stop_pending_retrieve()
         queue_stop_pending_redis = queue_stop_pending_redis or {"enabled": False}
         queue_stop_pending_redis = queue_stop_pending_redis.get("enabled", False)
-        await self.set_queue_stop_pending(False if self._number_of_restarts == 1 else queue_stop_pending_redis)
+        if (self._number_of_restarts == 1) or not self._enable_queue:
+            queue_stop_pending_redis = False
+        await self.set_queue_stop_pending(queue_stop_pending_redis)
 
         # 'autostart_enabled' is set False when the application starts, and read from Redis on restarts
         autostart_enabled_redis = await self._plan_queue.autostart_mode_retrieve()
         autostart_enabled_redis = autostart_enabled_redis or {"enabled": False}
         autostart_enabled_redis = autostart_enabled_redis.get("enabled", False)
-        await self.set_queue_autostart_enabled(False if self._number_of_restarts == 1 else autostart_enabled_redis)
+        if (self._number_of_restarts == 1) or not self._enable_queue:
+            autostart_enabled_redis = False
+        await self.set_queue_autostart_enabled(autostart_enabled_redis)
 
         # Load user group permissions
         if (self._user_group_permissions_reload_option == "ON_STARTUP") and (self._number_of_restarts == 1):

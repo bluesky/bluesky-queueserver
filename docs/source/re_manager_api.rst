@@ -201,7 +201,8 @@ Returns       **msg**: *str*
                  e.g. '2025-11-24T15:25:54.956818'.
 
               **items_in_queue**: *int*
-                 the number of items in the plan queue
+                 the number of items in the plan queue. Always 0 if queue operations are
+                 disabled (see :ref:`queue_operations_disabled`).
 
               **items_in_history**: *int*
                  the number of items in the plan history
@@ -309,6 +310,10 @@ Returns       **msg**: *str*
               **queue_autostart_enabled**: *boolean*
                   indicates if the autostart queue mode is enabled, see
                   :ref:`method_queue_autostart` API.
+
+              **queue_enabled**: *boolean*
+                  indicates if queue operations are enabled in RE Manager configuration,
+                  see :ref:`queue_operations_disabled`.
 
               **pause_pending**: *boolean*
                   indicates if the request to pause the currently running plan was send to Run Engine
@@ -889,6 +894,9 @@ Description   Returns the items in the plan queue. The returned list of items ma
               instructions. Each item is represented as a dictionary. Plans and instructions can be
               distinguished by checking the value with the key 'item_type': 'plan' indicates that
               the item is a plan, while 'instruction' indicates that it is an instruction.
+
+              If queue operations are disabled (see :ref:`queue_operations_disabled`), the list
+              of queue items is always empty.
 
               *The request always succeeds*.
 ------------  -----------------------------------------------------------------------------------------

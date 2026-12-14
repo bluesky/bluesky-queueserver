@@ -165,6 +165,7 @@ Running plans can still be paused, resumed, stopped, aborted or halted, and comp
 plans are added to the plan history as usual. Requests that edit, start or stop the queue
 fail with the message *'Queue operations are disabled in server configuration'*.
 :ref:`method_queue_get` returns an empty queue, but still reports the currently running plan.
+``qsize`` returned by :ref:`method_queue_item_execute` is always 0.
 
 Blocked API: ``queue_mode_set``, ``queue_item_add``, ``queue_item_add_batch``, ``queue_item_update``,
 ``queue_item_get``, ``queue_item_remove``, ``queue_item_remove_batch``, ``queue_item_move``,

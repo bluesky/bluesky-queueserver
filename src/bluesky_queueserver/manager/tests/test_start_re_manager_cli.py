@@ -1554,6 +1554,7 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
     # Execute a plan, pause and resume it
     resp, _ = zmq_request("queue_item_execute", params={"item": _plan3, "user": _user, "user_group": _user_group})
     assert resp["success"] is True, pprint.pformat(resp)
+    assert resp["qsize"] == 0
     item_uid = resp["item"]["item_uid"]
 
     assert wait_for_condition(time=5, condition=condition_worker_executing_plan)
@@ -1574,6 +1575,7 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
     # Execute a plan and stop it
     resp, _ = zmq_request("queue_item_execute", params={"item": _plan3, "user": _user, "user_group": _user_group})
     assert resp["success"] is True, pprint.pformat(resp)
+    assert resp["qsize"] == 0
     assert wait_for_condition(time=5, condition=condition_worker_executing_plan)
 
     resp, _ = zmq_request("re_pause", params={"option": "immediate"})

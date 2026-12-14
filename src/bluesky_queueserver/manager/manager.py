@@ -1074,7 +1074,7 @@ class RunEngineManager(Process):
                 self._status_update()
 
                 item = self._plan_queue.set_new_item_uuid(item)
-                qsize = self._plan_queue.get_queue_size()
+                qsize = self._plan_queue.get_queue_size() if self._enable_queue else 0
 
                 asyncio.ensure_future(self._execute_background_task(self._start_plan_task(single_item=item)))
 

@@ -1420,6 +1420,7 @@ Returns       **success**: *boolean*
 
               **qsize**: *int* or *None*
                   the number of items in the plan queue, *None* if request fails otherwise.
+                  Always 0 if queue operations are disabled (see :ref:`queue_operations_disabled`).
 
               **item**: *dict* or *None* (optional)
                   the inserted item. The item contains the assigned item UID. In case of error

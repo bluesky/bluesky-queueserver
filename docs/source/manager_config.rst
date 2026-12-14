@@ -326,7 +326,8 @@ The parameters that define run-time behavior of RE Manager:
 - ``enable_queue`` - enables (``true``, default) or disables (``false``) queue operations.
   If queue operations are disabled, API requests for editing, starting and stopping the queue
   are rejected, ``queue_get`` API returns an empty queue and ``items_in_queue`` status parameter
-  is always 0. The contents of the queue in persistent storage are preserved. The
+  is always 0. The ``plan_queue_mode`` status parameter always reports the default queue mode.
+  The contents and the mode of the queue in persistent storage are preserved. The
   ``queue_item_execute`` API remains functional. The value may also be set using
   ``--enable-queue`` CLI parameter or ``QSERVER_ENABLE_QUEUE`` environment variable.
   See :ref:`queue_operations_disabled` for details.

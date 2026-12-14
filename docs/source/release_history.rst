@@ -16,8 +16,9 @@ Added
 - New CLI parameter ``--enable-queue`` (``ON``/``OFF``, default ``ON``) of ``start-re-manager``,
   the respective config parameter ``operation/enable_queue`` and environment variable
   ``QSERVER_ENABLE_QUEUE``. If queue operations are disabled, API requests for editing, starting
-  and stopping the queue are rejected, ``queue_get`` returns an empty queue and the contents of
-  the queue in persistent storage are preserved. ``queue_item_execute`` API remains functional.
+  and stopping the queue are rejected, ``queue_get`` returns an empty queue, ``plan_queue_mode``
+  status parameter reports the default queue mode and the contents and the mode of the queue
+  in persistent storage are preserved. ``queue_item_execute`` API remains functional.
   New ``queue_enabled`` status parameter indicates if queue operations are enabled.
 
 - New CLI parameter ``--enable-script-upload`` (``ON``/``OFF``, default ``ON``) of ``start-re-manager``,

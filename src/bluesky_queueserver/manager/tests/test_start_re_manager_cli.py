@@ -1529,9 +1529,16 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
         resp, _ = zmq_request("queue_item_add", params={"item": plan, "user": _user, "user_group": _user_group})
         assert resp["success"] is True, pprint.pformat(resp)
 
+    queue_mode_default = {"loop": False, "ignore_failures": False}
+    queue_mode_custom = {"loop": True, "ignore_failures": True}
+
+    resp, _ = zmq_request("queue_mode_set", params={"mode": queue_mode_custom})
+    assert resp["success"] is True, pprint.pformat(resp)
+
     status = get_manager_status()
     assert status["queue_enabled"] is True
     assert status["items_in_queue"] == 2
+    assert status["plan_queue_mode"] == queue_mode_custom
 
     # Restart the manager with disabled queue
     re.stop_manager(cleanup=False)
@@ -1541,6 +1548,7 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
     status = get_manager_status()
     assert status["queue_enabled"] is False
     assert status["items_in_queue"] == 0
+    assert status["plan_queue_mode"] == queue_mode_default
 
     resp, _ = zmq_request("queue_get")
     assert resp["success"] is True, pprint.pformat(resp)
@@ -1610,6 +1618,7 @@ def test_cli_enable_queue_02(re_manager_cmd):  # noqa: F811
     status = get_manager_status()
     assert status["queue_enabled"] is True
     assert status["items_in_queue"] == 2
+    assert status["plan_queue_mode"] == queue_mode_custom
 
     resp, _ = zmq_request("queue_get")
     assert resp["success"] is True, pprint.pformat(resp)

@@ -172,9 +172,13 @@ Blocked API: ``queue_mode_set``, ``queue_item_add``, ``queue_item_add_batch``, `
 ``queue_item_move_batch``, ``queue_clear``, ``queue_start``, ``queue_stop``, ``queue_stop_cancel``,
 ``queue_autostart``.
 
+The ``plan_queue_mode`` parameter of RE Manager status always reports the default queue mode.
+
 Items that were in the queue before it was disabled are kept in storage and become available
-again once the queue is re-enabled. Client applications can check the ``queue_enabled``
-parameter of RE Manager status to find out whether the queue is available.
+again once the queue is re-enabled. The queue mode selected before the queue was disabled
+is also kept in storage and restored once the queue is re-enabled. Client applications can
+check the ``queue_enabled`` parameter of RE Manager status to find out whether the queue
+is available.
 
 
 .. _script_upload_disabled:

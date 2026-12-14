@@ -357,6 +357,16 @@ class RunEngineManager(Process):
             await self._plan_queue.autostart_mode_save({"enabled": enabled})
         self._status_update()
 
+    @property
+    def plan_queue_mode(self):
+        """
+        Plan queue mode. The default mode is always returned if queue operations are disabled.
+        The mode saved in persistent storage is not changed.
+        """
+        if self._enable_queue:
+            return self._plan_queue.plan_queue_mode
+        return self._plan_queue.plan_queue_mode_default
+
     async def _heartbeat_generator(self):
         """
         Heartbeat generator for Watchdog (indicates that the loop is running)
@@ -446,7 +456,7 @@ class RunEngineManager(Process):
             "plans_existing_uid": self._existing_plans_uid,
             "devices_allowed_uid": self._allowed_devices_uid,
             "plans_allowed_uid": self._allowed_plans_uid,
-            "plan_queue_mode": self._plan_queue.plan_queue_mode,
+            "plan_queue_mode": self.plan_queue_mode,
             "task_results_uid": self._task_results.task_results_uid,
             "lock_info_uid": self._lock_info.uid,
             "lock": {"environment": self._lock_info.environment, "queue": self._lock_info.queue},
@@ -858,7 +868,7 @@ class RunEngineManager(Process):
                 msg_display,
             )
 
-            ignore_failures = self._plan_queue.plan_queue_mode["ignore_failures"]
+            ignore_failures = self.plan_queue_mode["ignore_failures"]
             continue_failed = (plan_state == "failed") and ignore_failures
 
             if plan_state in ("completed", "unknown") or continue_failed:

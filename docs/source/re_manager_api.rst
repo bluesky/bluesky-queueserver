@@ -301,7 +301,8 @@ Returns       **msg**: *str*
                   the dictionary of parameters that determine queue execution mode. The key/value pairs
                   in the dictionary represent parameter names and values. Supported parameters:
                   *'loop'* (*boolean*) - indicates if the LOOP mode is enabled, *'ignore_failures'*
-                  (*boolean*) - indicates if IGNORE_FAILURES mode is enabled.
+                  (*boolean*) - indicates if IGNORE_FAILURES mode is enabled. The default mode is
+                  always reported if queue operations are disabled (see :ref:`queue_operations_disabled`).
 
               **queue_stop_pending**: *boolean*
                   indicates if the request to stop the queue after completion of the current plan is

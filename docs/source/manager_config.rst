@@ -118,9 +118,6 @@ Several parameters can be passed to RE Manager using environment variables:
   - ``QSERVER_IPYTHON_KERNEL_STDIN_PORT`` - sets the port for IPython kernel stdin socket.
     Used only in IPython mode.
 
-  - ``QSERVER_IPYTHON_KERNEL_MATPLOTLIB`` - sets Matplotlib backend for IPython kernel.
-    Used only in IPython mode.
-
 The supported values of boolean environment variables are (case-insensitive) ``ON``/``OFF``,
 ``true``/``false``, ``t``/``f``, ``yes``/``no``, ``y``/``n`` and ``1``/``0``. RE Manager fails
 to start if a boolean environment variable is set to an empty or unsupported value.

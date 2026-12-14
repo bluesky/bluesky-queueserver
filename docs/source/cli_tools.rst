@@ -214,6 +214,8 @@ Other Configuration Parameters
                           [--update-existing-plans-devices {NEVER,ENVIRONMENT_OPEN,ALWAYS}]
                           [--user-group-permissions USER_GROUP_PERMISSIONS_PATH]
                           [--user-group-permissions-reload {NEVER,ON_REQUEST,ON_STARTUP}]
+                          [--enable-queue {ON,OFF}]
+                          [--enable-script-upload {ON,OFF}]
                           [--redis-addr REDIS_ADDR] [--redis-name-prefix REDIS_NAME_PREFIX]
                           [--storage-backend {redis,sqlite}] [--sqlite-path SQLITE_PATH]
                           [--storage-name-prefix STORAGE_NAME_PREFIX]
@@ -332,6 +334,19 @@ Other Configuration Parameters
                       'permission_reload' API call. 'ON_STARTUP' - permissions are loaded
                       from disk each time RE Manager is started or when 'permission_reload'
                       API request is received (default: ON_STARTUP)
+    --enable-queue {ON,OFF}
+                      Enable (ON) or disable (OFF) queue operations. If disabled, API
+                      requests for editing, starting and stopping the queue are rejected and
+                      'queue_get' returns an empty queue. The contents of the queue in
+                      persistent storage are preserved. The 'queue_item_execute' API remains
+                      functional. The parameter can be also set using QSERVER_ENABLE_QUEUE
+                      environment variable (default: ON).
+    --enable-script-upload {ON,OFF}
+                      Enable (ON) or disable (OFF) 'script_upload' API. The API allows
+                      clients to execute arbitrary code in the worker environment and should
+                      be enabled only when access to it is properly secured and managed. The
+                      parameter can be also set using QSERVER_ENABLE_SCRIPT_UPLOAD
+                      environment variable (default: ON).
     --redis-addr REDIS_ADDR
                       The address of Redis server, e.g. 'localhost', '127.0.0.1',
                       'localhost:6379', 'localhost:6379/0'.(default: localhost).

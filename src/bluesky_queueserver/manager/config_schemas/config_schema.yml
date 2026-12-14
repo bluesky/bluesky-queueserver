@@ -343,3 +343,7 @@ properties:
         pattern: "^(NEVER)|(ON_REQUEST)|(ON_STARTUP)"
       emergency_lock_key:
         type: string
+      enable_queue:
+        type: boolean
+      enable_script_upload:
+        type: boolean

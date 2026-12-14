@@ -685,6 +685,9 @@ class ReManager:
 
 def _reset_queue_mode():
     """Reset queue mode to the default mode"""
+    status, msg = zmq_secure_request("status")
+    if status and (status.get("queue_enabled") is False):
+        return  # Queue operations are disabled in server configuration
     resp, msg = zmq_secure_request("queue_mode_set", params={"mode": "default"})
     if resp["success"] is not True:
         raise RuntimeError(msg)

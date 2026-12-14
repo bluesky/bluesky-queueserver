@@ -201,7 +201,8 @@ Returns       **msg**: *str*
                  e.g. '2025-11-24T15:25:54.956818'.
 
               **items_in_queue**: *int*
-                 the number of items in the plan queue
+                 the number of items in the plan queue. Always 0 if queue operations are
+                 disabled (see :ref:`queue_operations_disabled`).
 
               **items_in_history**: *int*
                  the number of items in the plan history
@@ -300,7 +301,8 @@ Returns       **msg**: *str*
                   the dictionary of parameters that determine queue execution mode. The key/value pairs
                   in the dictionary represent parameter names and values. Supported parameters:
                   *'loop'* (*boolean*) - indicates if the LOOP mode is enabled, *'ignore_failures'*
-                  (*boolean*) - indicates if IGNORE_FAILURES mode is enabled.
+                  (*boolean*) - indicates if IGNORE_FAILURES mode is enabled. The default mode is
+                  always reported if queue operations are disabled (see :ref:`queue_operations_disabled`).
 
               **queue_stop_pending**: *boolean*
                   indicates if the request to stop the queue after completion of the current plan is
@@ -309,6 +311,10 @@ Returns       **msg**: *str*
               **queue_autostart_enabled**: *boolean*
                   indicates if the autostart queue mode is enabled, see
                   :ref:`method_queue_autostart` API.
+
+              **queue_enabled**: *boolean*
+                  indicates if queue operations are enabled in RE Manager configuration,
+                  see :ref:`queue_operations_disabled`.
 
               **pause_pending**: *boolean*
                   indicates if the request to pause the currently running plan was send to Run Engine
@@ -890,6 +896,9 @@ Description   Returns the items in the plan queue. The returned list of items ma
               distinguished by checking the value with the key 'item_type': 'plan' indicates that
               the item is a plan, while 'instruction' indicates that it is an instruction.
 
+              If queue operations are disabled (see :ref:`queue_operations_disabled`), the list
+              of queue items is always empty.
+
               *The request always succeeds*.
 ------------  -----------------------------------------------------------------------------------------
 Parameters    ---
@@ -1412,6 +1421,7 @@ Returns       **success**: *boolean*
 
               **qsize**: *int* or *None*
                   the number of items in the plan queue, *None* if request fails otherwise.
+                  Always 0 if queue operations are disabled (see :ref:`queue_operations_disabled`).
 
               **item**: *dict* or *None* (optional)
                   the inserted item. The item contains the assigned item UID. In case of error
@@ -1759,6 +1769,8 @@ Description   Upload and execute script in RE Worker namespace. The script may a
               if the script was loaded correctly. Note, that if the task fails, the script is
               still executed to the point where the exception is raised and the respective changes
               to the environment are applied.
+
+              The API may be disabled in RE Manager configuration (see :ref:`script_upload_disabled`).
 ------------  -----------------------------------------------------------------------------------------
 Parameters    **script**: *str*
                   The string that contains the Python script. The rules for the script are the same

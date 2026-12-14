@@ -229,6 +229,8 @@ _key_mapping = {
     "update_existing_plans_devices": "operation/update_existing_plans_and_devices",
     "user_group_permissions_reload": "operation/user_group_permissions_reload",
     "emergency_lock_key": "operation/emergency_lock_key",
+    "enable_queue": "operation/enable_queue",
+    "enable_script_upload": "operation/enable_script_upload",
 }
 
 
@@ -440,7 +442,7 @@ class Settings:
 
         self._settings["use_ipython_kernel"] = self._get_param_boolean(
             value_default=args.use_ipython_kernel,
-            value_ev=os.environ.get("QSERVER_USE_IPYTHON_KERNEL", None),
+            value_ev=self._get_ev_boolean("QSERVER_USE_IPYTHON_KERNEL"),
             value_config=self._get_value_from_config("use_ipython_kernel"),
             value_cli=self._args_existing("use_ipython_kernel"),
         )
@@ -611,6 +613,20 @@ class Settings:
             value_config=self._get_value_from_config("emergency_lock_key"),
         )
 
+        self._settings["enable_queue"] = self._get_param_boolean(
+            value_default=args.enable_queue,
+            value_ev=self._get_ev_boolean("QSERVER_ENABLE_QUEUE"),
+            value_config=self._get_value_from_config("enable_queue"),
+            value_cli=self._args_existing("enable_queue"),
+        )
+
+        self._settings["enable_script_upload"] = self._get_param_boolean(
+            value_default=args.enable_script_upload,
+            value_ev=self._get_ev_boolean("QSERVER_ENABLE_SCRIPT_UPLOAD"),
+            value_config=self._get_value_from_config("enable_script_upload"),
+            value_cli=self._args_existing("enable_script_upload"),
+        )
+
     def __getattr__(self, attr):
         if attr in self._settings:
             return self._settings[attr]
@@ -670,6 +686,22 @@ class Settings:
         return self._get_param(
             value_default=value_default, value_ev=value_ev, value_config=value_config, value_cli=value_cli
         )
+
+    def _get_ev_boolean(self, ev_name):
+        """
+        Returns the value of a boolean environment variable (``True/False``) or ``None`` if
+        the variable is not set. Raises ``ConfigError`` if the value is empty or not supported.
+        """
+        value = os.environ.get(ev_name, None)
+        if value is None:
+            return None
+        value_bool = to_boolean(value) if value.strip() else None
+        if value_bool is None:
+            raise ConfigError(
+                f"Environment variable {ev_name} has unsupported value {value!r}. "
+                "Supported values (case-insensitive): ON/OFF, true/false, yes/no, 1/0."
+            )
+        return value_bool
 
     def _get_console_logging_level(self):
         """

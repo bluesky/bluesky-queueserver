@@ -82,6 +82,12 @@ Several parameters can be passed to RE Manager using environment variables:
   - ``QSERVER_PERMITTED_RE_METADATA_KEYS`` - a list of permitted RE metadata keys separated by
     colons. Only the keys in the list are selected from ``RE.md`` and returned by *re_metadata* API.
 
+  - ``QSERVER_ENABLE_QUEUE`` - enables or disables queue operations. Boolean value.
+    See ``enable_queue`` parameter in the :ref:`operation <config_file_operation>` section.
+
+  - ``QSERVER_ENABLE_SCRIPT_UPLOAD`` - enables or disables ``script_upload`` API. Boolean value.
+    See ``enable_script_upload`` parameter in the :ref:`operation <config_file_operation>` section.
+
   - ``QSERVER_USE_IPYTHON_KERNEL`` - tells RE Manager whether to start tbe worker in IPython mode
     (start IPython kernel) or use plain Python worker. Boolean value.
 
@@ -112,8 +118,9 @@ Several parameters can be passed to RE Manager using environment variables:
   - ``QSERVER_IPYTHON_KERNEL_STDIN_PORT`` - sets the port for IPython kernel stdin socket.
     Used only in IPython mode.
 
-  - ``QSERVER_IPYTHON_KERNEL_MATPLOTLIB`` - sets Matplotlib backend for IPython kernel.
-    Used only in IPython mode.
+The supported values of boolean environment variables are (case-insensitive) ``ON``/``OFF``,
+``true``/``false``, ``t``/``f``, ``yes``/``no``, ``y``/``n`` and ``1``/``0``. RE Manager fails
+to start if a boolean environment variable is set to an empty or unsupported value.
 
 .. _config_configuration_files:
 
@@ -150,6 +157,8 @@ most of the supported parameters:
       update_existing_plans_and_devices: ENVIRONMENT_OPEN
       user_group_permissions_reload: ON_REQUEST
       emergency_lock_key: custom_lock_key
+      enable_queue: true
+      enable_script_upload: true
     worker:
       use_ipython_kernel: true
       ipython_kernel_ip: auto
@@ -282,6 +291,8 @@ startup
     The value may also be passed using ``--user-group-permissions`` CLI parameter.
 
 
+.. _config_file_operation:
+
 operation
 +++++++++
 
@@ -311,6 +322,21 @@ The parameters that define run-time behavior of RE Manager:
 - ``emergency_lock_key`` - emergency lock key used to unlock RE Manager if the lock key set by
   a user is lost. The key may also be set using environment variable
   ``QSERVER_EMERGENCY_LOCK_KEY_FOR_SERVER``.
+
+- ``enable_queue`` - enables (``true``, default) or disables (``false``) queue operations.
+  If queue operations are disabled, API requests for editing, starting and stopping the queue
+  are rejected, ``queue_get`` API returns an empty queue and ``items_in_queue`` status parameter
+  is always 0. The ``plan_queue_mode`` status parameter always reports the default queue mode.
+  The contents and the mode of the queue in persistent storage are preserved. The
+  ``queue_item_execute`` API remains functional. The value may also be set using
+  ``--enable-queue`` CLI parameter or ``QSERVER_ENABLE_QUEUE`` environment variable.
+  See :ref:`queue_operations_disabled` for details.
+
+- ``enable_script_upload`` - enables (``true``, default) or disables (``false``) ``script_upload``
+  API. The API allows clients to execute arbitrary code in the worker environment and should be
+  enabled only when access to it is properly secured and managed. The value may also be set using
+  ``--enable-script-upload`` CLI parameter or ``QSERVER_ENABLE_SCRIPT_UPLOAD`` environment variable.
+  See :ref:`script_upload_disabled` for details.
 
 .. _config_file_worker:
 

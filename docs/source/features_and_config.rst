@@ -150,6 +150,59 @@ which could be copied to the directory containing startup files and then modifie
 to the project needs.
 
 
+.. _queue_operations_disabled:
+
+Running RE Manager Without the Queue
+------------------------------------
+
+Some workflows don't need the plan queue, e.g. agentic workflows where an agent starts
+each plan in response to acquired data. In this case queue operations can be disabled using
+the ``--enable-queue=OFF`` parameter of ``start-re-manager``, the ``operation/enable_queue: false``
+parameter in the config file or the ``QSERVER_ENABLE_QUEUE=OFF`` environment variable.
+
+With the queue disabled, plans are run one at a time using :ref:`method_queue_item_execute`.
+Running plans can still be paused, resumed, stopped, aborted or halted, and completed
+plans are added to the plan history as usual. Requests that edit, start or stop the queue
+fail with the message *'Queue operations are disabled in server configuration'*. Rejected
+requests are logged by RE Manager. :ref:`method_queue_get` returns an empty queue, but still
+reports the currently running plan.
+``qsize`` returned by :ref:`method_queue_item_execute` is always 0.
+
+Blocked API: ``queue_mode_set``, ``queue_item_add``, ``queue_item_add_batch``, ``queue_item_update``,
+``queue_item_get``, ``queue_item_remove``, ``queue_item_remove_batch``, ``queue_item_move``,
+``queue_item_move_batch``, ``queue_clear``, ``queue_start``, ``queue_stop``, ``queue_stop_cancel``,
+``queue_autostart``.
+
+The ``plan_queue_mode`` parameter of RE Manager status always reports the default queue mode.
+
+Items that were in the queue before it was disabled are kept in storage and become available
+again once the queue is re-enabled. The queue mode selected before the queue was disabled
+is also kept in storage and restored once the queue is re-enabled. Client applications can
+check the ``queue_enabled`` parameter of RE Manager status to find out whether the queue
+is available.
+
+
+.. _script_upload_disabled:
+
+Disabling Script Upload
+-----------------------
+
+The :ref:`method_script_upload` API allows clients to execute arbitrary code in the worker
+environment. The API may be disabled using the ``--enable-script-upload=OFF`` parameter of
+``start-re-manager``, the ``operation/enable_script_upload: false`` parameter in the config file
+or the ``QSERVER_ENABLE_SCRIPT_UPLOAD=OFF`` environment variable. With script upload disabled,
+``script_upload`` requests fail with the message *'Script upload API is disabled in server
+configuration'*. Rejected requests are logged by RE Manager. The :ref:`method_environment_update`
+API does not execute user code and remains functional.
+
+.. warning::
+
+  ``script_upload`` is the only API that accepts code from the remote client. The API is enabled
+  by default. It should not be directly accessible by remote users and autonomous users. It is
+  recommended to disable the API if it is not used in the experiment control workflow and
+  higher level secure access measures are not implemented.
+
+
 .. _remote_monitoring_of_console_output:
 
 Remote Monitoring of Console Output

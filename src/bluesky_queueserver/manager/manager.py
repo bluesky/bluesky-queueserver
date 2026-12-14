@@ -295,6 +295,8 @@ class RunEngineManager(Process):
         self._comm_to_worker = None
 
         self._use_ipython_kernel = config["use_ipython_kernel"]
+        self._enable_queue = config.get("enable_queue", True)
+        self._enable_script_upload = config.get("enable_script_upload", True)
 
         # Note: 'self._config' is a private attribute of 'multiprocessing.Process'. Overriding
         #   this variable may lead to unpredictable and hard to debug issues.
@@ -354,6 +356,16 @@ class RunEngineManager(Process):
         if self._plan_queue:
             await self._plan_queue.autostart_mode_save({"enabled": enabled})
         self._status_update()
+
+    @property
+    def plan_queue_mode(self):
+        """
+        Plan queue mode. The default mode is always returned if queue operations are disabled.
+        The mode saved in persistent storage is not changed.
+        """
+        if self._enable_queue:
+            return self._plan_queue.plan_queue_mode
+        return self._plan_queue.plan_queue_mode_default
 
     async def _heartbeat_generator(self):
         """
@@ -421,12 +433,13 @@ class RunEngineManager(Process):
         self._status = {
             "msg": f"RE Manager v{qserver_version}",
             "time": self._get_timestamp_iso8601(),
-            "items_in_queue": self._plan_queue.get_queue_size(),
+            "items_in_queue": self._plan_queue.get_queue_size() if self._enable_queue else 0,
             "items_in_history": self._plan_queue.get_history_size(),
             "running_item_uid": running_item_info["item_uid"] if running_item_info else None,
             "manager_state": self._manager_state.value,
             "queue_stop_pending": self.queue_stop_pending,
             "queue_autostart_enabled": self.queue_autostart_enabled,
+            "queue_enabled": self._enable_queue,
             "worker_environment_exists": self._environment_exists,
             "worker_environment_state": env_state,  # State of the worker environment
             "worker_background_tasks": background_tasks,  # The number of background tasks
@@ -443,7 +456,7 @@ class RunEngineManager(Process):
             "plans_existing_uid": self._existing_plans_uid,
             "devices_allowed_uid": self._allowed_devices_uid,
             "plans_allowed_uid": self._allowed_plans_uid,
-            "plan_queue_mode": self._plan_queue.plan_queue_mode,
+            "plan_queue_mode": self.plan_queue_mode,
             "task_results_uid": self._task_results.task_results_uid,
             "lock_info_uid": self._lock_info.uid,
             "lock": {"environment": self._lock_info.environment, "queue": self._lock_info.queue},
@@ -855,7 +868,7 @@ class RunEngineManager(Process):
                 msg_display,
             )
 
-            ignore_failures = self._plan_queue.plan_queue_mode["ignore_failures"]
+            ignore_failures = self.plan_queue_mode["ignore_failures"]
             continue_failed = (plan_state == "failed") and ignore_failures
 
             if plan_state in ("completed", "unknown") or continue_failed:
@@ -1071,7 +1084,7 @@ class RunEngineManager(Process):
                 self._status_update()
 
                 item = self._plan_queue.set_new_item_uuid(item)
-                qsize = self._plan_queue.get_queue_size()
+                qsize = self._plan_queue.get_queue_size() if self._enable_queue else 0
 
                 asyncio.ensure_future(self._execute_background_task(self._start_plan_task(single_item=item)))
 
@@ -2171,6 +2184,8 @@ class RunEngineManager(Process):
             self._check_request_for_unsupported_params(request=request, param_names=supported_param_names)
 
             plan_queue, running_item, plan_queue_uid = await self._plan_queue.get_queue_full()
+            if not self._enable_queue:
+                plan_queue = []
             success, msg = True, ""
         except Exception as ex:
             plan_queue = []
@@ -3711,6 +3726,24 @@ class RunEngineManager(Process):
 
         return {"success": success, "msg": msg}
 
+    # API that are rejected if queue operations are disabled in server configuration
+    _queue_disabled_methods = {
+        "queue_mode_set",
+        "queue_item_add",
+        "queue_item_add_batch",
+        "queue_item_update",
+        "queue_item_get",
+        "queue_item_remove",
+        "queue_item_remove_batch",
+        "queue_item_move",
+        "queue_item_move_batch",
+        "queue_clear",
+        "queue_start",
+        "queue_stop",
+        "queue_stop_cancel",
+        "queue_autostart",
+    }
+
     async def _zmq_execute(self, msg):
         handler_dict = {
             "ping": "_ping_handler",
@@ -3780,6 +3813,15 @@ class RunEngineManager(Process):
 
             method = msg["method"]  # Required
             params = msg.get("params", {})  # Optional
+
+            if not self._enable_queue and method in self._queue_disabled_methods:
+                msg_err = "Queue operations are disabled in server configuration"
+                logger.warning("Request %r is rejected: %s", method, msg_err)
+                return {"success": False, "msg": msg_err}
+            if not self._enable_script_upload and method == "script_upload":
+                msg_err = "Script upload API is disabled in server configuration"
+                logger.warning("Request %r is rejected: %s", method, msg_err)
+                return {"success": False, "msg": msg_err}
 
             handler_name = handler_dict[method]
             handler = getattr(self, handler_name)
@@ -3876,13 +3918,17 @@ class RunEngineManager(Process):
         queue_stop_pending_redis = await self._plan_queue.stop_pending_retrieve()
         queue_stop_pending_redis = queue_stop_pending_redis or {"enabled": False}
         queue_stop_pending_redis = queue_stop_pending_redis.get("enabled", False)
-        await self.set_queue_stop_pending(False if self._number_of_restarts == 1 else queue_stop_pending_redis)
+        if (self._number_of_restarts == 1) or not self._enable_queue:
+            queue_stop_pending_redis = False
+        await self.set_queue_stop_pending(queue_stop_pending_redis)
 
         # 'autostart_enabled' is set False when the application starts, and read from Redis on restarts
         autostart_enabled_redis = await self._plan_queue.autostart_mode_retrieve()
         autostart_enabled_redis = autostart_enabled_redis or {"enabled": False}
         autostart_enabled_redis = autostart_enabled_redis.get("enabled", False)
-        await self.set_queue_autostart_enabled(False if self._number_of_restarts == 1 else autostart_enabled_redis)
+        if (self._number_of_restarts == 1) or not self._enable_queue:
+            autostart_enabled_redis = False
+        await self.set_queue_autostart_enabled(autostart_enabled_redis)
 
         # Load user group permissions
         if (self._user_group_permissions_reload_option == "ON_STARTUP") and (self._number_of_restarts == 1):

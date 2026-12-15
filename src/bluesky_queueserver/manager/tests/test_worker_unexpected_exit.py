@@ -420,3 +420,182 @@ def test_periodic_worker_state_request_watchdog_error(fast_sleep):
 
     asyncio.run(run_test())
     assert responses == []
+
+
+def test_kill_re_worker_task_exception(fast_sleep):
+    """
+    ``_kill_re_worker_task``: ``_worker_environment_lost`` is called (the state of RE Manager
+    is restored) even if the request to kill the worker process fails with an exception.
+    Without this, the exception would leave RE Manager in 'destroying_environment' state.
+    Running tasks are not cleared, because termination of the worker was not confirmed.
+    """
+
+    class _Manager:
+        _manager_state = None
+        env_lost_params = None
+
+        def _status_update(self):
+            pass
+
+        async def _watchdog_kill_re_worker(self):
+            raise RuntimeError("Unexpected error")
+
+        async def _worker_environment_lost(self, **kwargs):
+            self.env_lost_params = kwargs
+
+    manager = _Manager()
+    with pytest.raises(RuntimeError, match="Unexpected error"):
+        asyncio.run(RunEngineManager._kill_re_worker_task(manager))
+
+    assert manager.env_lost_params is not None
+    assert manager.env_lost_params["clear_running_tasks"] is False
+
+
+def _create_manager_stub(*, env_open, failing_step=None):
+    """
+    Create a stub replacing RE Manager for testing ``_handle_worker_unexpected_exit``. The real
+    implementations of ``_handle_worker_unexpected_exit`` and ``_worker_environment_lost`` are used.
+    The step ``failing_step`` (``"join"``, ``"queue_stop"``, ``"autostart"`` or ``"item_stopped"``)
+    raises ``RuntimeError``.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    def maybe_fail(step):
+        if step == failing_step:
+            raise RuntimeError(f"Failure at step {step!r}")
+
+    class _PlanQueue:
+        def __init__(self):
+            self.item_stopped_params = None
+
+        def is_item_running(self):
+            return env_open
+
+        async def set_processed_item_as_stopped(self, **kwargs):
+            self.item_stopped_params = kwargs
+            maybe_fail("item_stopped")
+
+    class _TaskResults:
+        def __init__(self):
+            self.cleared = False
+
+        async def clear_running_tasks(self):
+            self.cleared = True
+
+    class _Manager:
+        _handle_worker_unexpected_exit = RunEngineManager._handle_worker_unexpected_exit
+        _worker_environment_lost = RunEngineManager._worker_environment_lost
+
+        def __init__(self):
+            if env_open:
+                self._manager_state = MState.EXECUTING_QUEUE
+                self._environment_exists = True
+                self._worker_state_info = {"re_state": "running"}
+                self._re_run_list = [{"uid": "run-uid-1", "scan_id": 1}]
+                self._running_task_uid = "task-uid-1"
+            else:
+                self._manager_state = MState.CREATING_ENVIRONMENT
+                self._environment_exists = False
+                self._worker_state_info = None
+                self._re_run_list = []
+                self._running_task_uid = None
+
+            self._re_pause_pending = True
+            self._fut_manager_task_completed = None
+            self._exec_loop_deactivated_event = None
+            self._plan_queue = _PlanQueue()
+            self._task_results = _TaskResults()
+            # The list of (manager_state, environment_exists) at each status update
+            self.status_updates = []
+            self.n_watchdog_requests = 0
+
+        def _status_update(self):
+            self.status_updates.append((self._manager_state, self._environment_exists))
+
+        async def _watchdog_join_re_worker(self, timeout_join=0.5):
+            maybe_fail("join")
+            return True
+
+        async def _queue_stop_deactivate(self):
+            maybe_fail("queue_stop")
+            return True, ""
+
+        async def _autostart_disable(self):
+            maybe_fail("autostart")
+            return True, ""
+
+        async def _worker_request_state(self):
+            return None, "Timeout occurred while processing the request"
+
+        async def _watchdog_is_worker_alive(self):
+            self.n_watchdog_requests += 1
+            return False
+
+    return _Manager()
+
+
+# fmt: off
+@pytest.mark.parametrize("env_open", [True, False])
+@pytest.mark.parametrize("failing_step", ["join", "queue_stop", "autostart", "item_stopped"])
+# fmt: on
+def test_handle_worker_unexpected_exit_failure(env_open, failing_step):
+    """
+    ``_handle_worker_unexpected_exit``: the state of RE Manager is restored even if one of the steps
+    of the cleanup sequence fails. Without this, the exception would leave RE Manager in
+    'destroying_environment' state. The test covers the cases when the worker terminated while
+    the environment is open and while the environment is being opened.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=env_open, failing_step=failing_step)
+
+    with pytest.raises(RuntimeError, match=failing_step):
+        asyncio.run(manager._handle_worker_unexpected_exit())
+
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._worker_state_info is None
+    assert manager._running_task_uid is None
+    assert manager._re_pause_pending is False
+    assert manager._task_results.cleared is True
+
+    # The running item is pushed back into the queue in all cases
+    params = manager._plan_queue.item_stopped_params
+    assert params is not None
+    assert params["err_msg"] == err_msg_terminated
+    assert params["run_uids"] == (["run-uid-1"] if env_open else [])
+    assert params["scan_ids"] == ([1] if env_open else [])
+
+    # The last status update is published after the state is restored
+    assert manager.status_updates[-1] == (MState.IDLE, False)
+
+
+def test_periodic_worker_state_request_handler_error(fast_sleep):
+    """
+    ``_periodic_worker_state_request``: if the handler for unexpected exit of the worker fails,
+    the state of RE Manager is restored, the polling loop keeps running and Watchdog is not
+    requested again (the worker is no longer expected to exist).
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=True, failing_step="queue_stop")
+
+    async def run_test():
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            for _ in range(1000):
+                await asyncio.sleep(0)
+                if manager._manager_state == MState.IDLE:
+                    break
+            # Let the loop make a few more iterations
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            task.cancel()
+
+    asyncio.run(run_test())
+
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager.n_watchdog_requests == 1

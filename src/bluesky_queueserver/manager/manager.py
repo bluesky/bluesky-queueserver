@@ -699,21 +699,24 @@ class RunEngineManager(Process):
         success = False
         self._manager_state = MState.DESTROYING_ENVIRONMENT
         self._status_update()
-        await self._watchdog_kill_re_worker()
-        # Wait for at most 10 seconds. Consider the environment destroyed after this.
-        #   This should never fail unless there is a bug in the Manager or Watchdog,
-        #   since killing process can be done in any state of the Worker.
-        # TODO: think about handling timeout errors.
-        for _ in range(10):
-            await asyncio.sleep(1)
-            # Timeout (None) does not confirm that the process is terminated.
-            if (await self._watchdog_is_worker_alive()) is False:
-                success = True
-                break
-
-        await self._worker_environment_lost(
-            item_err_msg="RE Worker environment was destroyed", clear_running_tasks=success
-        )
+        try:
+            await self._watchdog_kill_re_worker()
+            # Wait for at most 10 seconds. Consider the environment destroyed after this.
+            #   This should never fail unless there is a bug in the Manager or Watchdog,
+            #   since killing process can be done in any state of the Worker.
+            # TODO: think about handling timeout errors.
+            for _ in range(10):
+                await asyncio.sleep(1)
+                # Timeout (None) does not confirm that the process is terminated.
+                if (await self._watchdog_is_worker_alive()) is False:
+                    success = True
+                    break
+        finally:
+            # The state must be restored even if the steps above fail, otherwise RE Manager
+            #   remains in 'destroying_environment' state.
+            await self._worker_environment_lost(
+                item_err_msg="RE Worker environment was destroyed", clear_running_tasks=success
+            )
 
         err_msg = "" if success else "Failed to properly destroy RE Worker environment."
         logger.info("RE Worker environment is destroyed")
@@ -730,21 +733,22 @@ class RunEngineManager(Process):
         self._manager_state = MState.IDLE
         self._environment_exists = False
         self._worker_state_info = None
-
-        # If a plan is running, it needs to be pushed back into the queue
-        await self._plan_queue.set_processed_item_as_stopped(
-            exit_status="failed",
-            run_uids=run_uids or [],
-            scan_ids=scan_ids or [],
-            err_msg=item_err_msg,
-            err_tb="",
-        )
-
-        if clear_running_tasks:
-            await self._task_results.clear_running_tasks()
-
         self._running_task_uid = None
-        self._status_update()
+
+        try:
+            if clear_running_tasks:
+                await self._task_results.clear_running_tasks()
+
+            # If a plan is running, it needs to be pushed back into the queue
+            await self._plan_queue.set_processed_item_as_stopped(
+                exit_status="failed",
+                run_uids=run_uids or [],
+                scan_ids=scan_ids or [],
+                err_msg=item_err_msg,
+                err_tb="",
+            )
+        finally:
+            self._status_update()
 
     async def _handle_worker_unexpected_exit(self):
         """
@@ -763,26 +767,29 @@ class RunEngineManager(Process):
         if self._exec_loop_deactivated_event and not self._exec_loop_deactivated_event.is_set():
             self._exec_loop_deactivated_event.set()
 
-        # Collect the process. The worker is already dead, so failure to join is not critical.
-        await self._watchdog_join_re_worker(timeout_join=0.5)
-
         # The run list is expected to contain only the runs of the currently running plan.
         run_list = self._re_run_list if self._plan_queue.is_item_running() else []
         run_uids = [_["uid"] for _ in run_list]
         scan_ids = [_["scan_id"] for _ in run_list]
 
         self._re_pause_pending = False
-        await self._queue_stop_deactivate()
-        # The plan that is pushed back to the queue may have caused the crash: do not restart
-        #   it automatically when the environment is opened.
-        await self._autostart_disable()
 
-        await self._worker_environment_lost(
-            item_err_msg="RE Worker process terminated unexpectedly",
-            clear_running_tasks=True,
-            run_uids=run_uids,
-            scan_ids=scan_ids,
-        )
+        try:
+            # The plan that is pushed back to the queue may have caused the crash: do not restart
+            #   it automatically when the environment is opened.
+            await self._autostart_disable()
+            await self._queue_stop_deactivate()
+            # Collect the process. The worker is already dead, so failure to join is not critical.
+            await self._watchdog_join_re_worker(timeout_join=0.5)
+        finally:
+            # The state must be restored even if the steps above fail, otherwise RE Manager
+            #   remains in 'destroying_environment' state.
+            await self._worker_environment_lost(
+                item_err_msg="RE Worker process terminated unexpectedly",
+                clear_running_tasks=True,
+                run_uids=run_uids,
+                scan_ids=scan_ids,
+            )
 
     async def _confirm_re_worker_exit(self):
         """

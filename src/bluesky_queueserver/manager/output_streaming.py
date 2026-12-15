@@ -181,6 +181,11 @@ class MsgQueueRelay:
     remaining messages from the source queue to the destination queue and exits. Copying of
     the remaining messages is limited by ``drain_timeout``.
 
+    The timeout can not be enforced if the process is killed while writing a message that is
+    larger than the pipe buffer: ``get()`` of ``multiprocessing.Queue`` then blocks indefinitely
+    while reading the incomplete message. The thread is a daemon and does not prevent the main
+    process from exiting, but the thread and the pipe remain open until the main process exits.
+
     Parameters
     ----------
     src_queue : multiprocessing.Queue

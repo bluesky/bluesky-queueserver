@@ -599,3 +599,222 @@ def test_periodic_worker_state_request_handler_error(fast_sleep):
     assert manager._manager_state == MState.IDLE
     assert manager._environment_exists is False
     assert manager.n_watchdog_requests == 1
+
+
+def _create_set_state_stub(*, env_lost_before_wait=False):
+    """
+    Create a stub replacing RE Manager for testing ``_set_manager_state`` in IPython kernel mode.
+    The real implementations of ``_set_manager_state`` and ``_kill_re_worker`` are used.
+    If ``env_lost_before_wait`` is ``True``, the environment is destroyed while the manager
+    is sending requests to the worker (before waiting for the execution loop to stop).
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    class _Manager:
+        _set_manager_state = RunEngineManager._set_manager_state
+        _kill_re_worker = RunEngineManager._kill_re_worker
+
+        def __init__(self):
+            self._use_ipython_kernel = True
+            self._manager_state = MState.EXECUTING_QUEUE
+            self._environment_exists = True
+            self._re_pause_pending = True
+            self._running_task_uid = "task-uid-1"
+            self._fut_manager_task_completed = None
+            self._exec_loop_deactivated_event = asyncio.Event()
+            self.waiting = asyncio.Event()  # Set when the manager is waiting for the event
+            self.n_queue_stop_deactivate = 0
+            self.n_autostart_disable = 0
+            self.n_coro = 0
+
+        def _status_update(self):
+            pass
+
+        async def _worker_command_exec_loop_stop(self):
+            return True, ""
+
+        async def _worker_request_state(self):
+            if env_lost_before_wait:
+                self._manager_state = MState.DESTROYING_ENVIRONMENT
+            self.waiting.set()
+            return {}, ""
+
+        async def _queue_stop_deactivate(self):
+            self.n_queue_stop_deactivate += 1
+            return True, ""
+
+        async def _autostart_disable(self):
+            self.n_autostart_disable += 1
+            return True, ""
+
+        async def coro(self):
+            self.n_coro += 1
+
+        async def _execute_background_task(self, bckg_fut):
+            await bckg_fut
+
+        async def _kill_re_worker_task(self):
+            return True, ""
+
+    return _Manager()
+
+
+# fmt: off
+@pytest.mark.parametrize("state_on_wakeup, env_exists_on_wakeup", [
+    ("destroying_environment", True),
+    ("idle", False),
+])
+# fmt: on
+def test_set_manager_state_env_lost_while_waiting(state_on_wakeup, env_exists_on_wakeup):
+    """
+    ``_set_manager_state`` (IPython kernel mode): if the environment is lost while waiting for
+    the execution loop to stop, the state of RE Manager is not changed after the wait. The state
+    is managed by the code that handles the loss of the environment. ``coro`` is still executed.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub()
+        task = asyncio.create_task(
+            manager._set_manager_state(MState.PAUSED, coro=manager.coro, autostart_disable=True)
+        )
+        await asyncio.wait_for(manager.waiting.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        manager._manager_state = MState(state_on_wakeup)
+        manager._environment_exists = env_exists_on_wakeup
+        manager._exec_loop_deactivated_event.set()
+        await asyncio.wait_for(task, timeout=5)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager._manager_state == MState(state_on_wakeup)
+    assert manager.n_queue_stop_deactivate == 0
+    assert manager.n_autostart_disable == 0
+    assert manager.n_coro == 1
+
+
+def test_set_manager_state_env_lost_before_wait():
+    """
+    ``_set_manager_state`` (IPython kernel mode): if the environment is lost before the manager
+    starts waiting for the execution loop to stop, the function exits without waiting.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub(env_lost_before_wait=True)
+        # Times out if the function waits for the event, which is never set.
+        await asyncio.wait_for(manager._set_manager_state(MState.IDLE, coro=manager.coro), timeout=5)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+    assert manager.n_queue_stop_deactivate == 0
+    assert manager.n_coro == 1
+
+
+@pytest.mark.parametrize("state", ["idle", "paused"])
+def test_set_manager_state_normal(state):
+    """
+    ``_set_manager_state`` (IPython kernel mode): the requested state is set after the execution
+    loop is stopped if the environment exists.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub()
+        task = asyncio.create_task(
+            manager._set_manager_state(MState(state), coro=manager.coro, autostart_disable=True)
+        )
+        await asyncio.wait_for(manager.waiting.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert manager._manager_state == MState.EXECUTING_QUEUE
+
+        manager._exec_loop_deactivated_event.set()
+        await asyncio.wait_for(task, timeout=5)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager._manager_state == MState(state)
+    assert manager._re_pause_pending is False
+    assert manager._running_task_uid is None
+    assert manager.n_queue_stop_deactivate == (1 if state == "idle" else 0)
+    assert manager.n_autostart_disable == 1
+    assert manager.n_coro == 1
+
+
+def test_kill_re_worker_releases_set_manager_state():
+    """
+    ``_kill_re_worker`` (IPython kernel mode): the request to destroy the environment releases
+    the pending ``_set_manager_state`` task, which exits without changing the state of RE Manager.
+    Otherwise the task remains blocked and may change the state when the next environment is opened.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub()
+        task = asyncio.create_task(manager._set_manager_state(MState.PAUSED))
+        await asyncio.wait_for(manager.waiting.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        accepted, _ = await manager._kill_re_worker()
+        assert accepted is True
+        # Times out if the task is not released.
+        await asyncio.wait_for(task, timeout=5)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+    assert manager.n_queue_stop_deactivate == 0
+
+
+def test_handle_worker_unexpected_exit_pending_set_manager_state():
+    """
+    ``_handle_worker_unexpected_exit`` (IPython kernel mode): the pending ``_set_manager_state``
+    task released by the handler does not change the state of RE Manager while the handler is
+    running (e.g. waiting for Watchdog to join the worker process). Otherwise RE Manager could
+    report 'idle' or 'paused' state with existing environment and accept requests such as
+    'environment_close' while the environment is being cleaned up.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=True)
+    manager._use_ipython_kernel = True
+    # (manager_state, environment_exists) observed while the handler is waiting for Watchdog
+    observed_states = []
+
+    async def _worker_command_exec_loop_stop():
+        return True, ""
+
+    async def _watchdog_join_re_worker(timeout_join=0.5):
+        observed_states.append((manager._manager_state, manager._environment_exists))
+        await asyncio.sleep(0.1)  # The pending task is executed while waiting
+        observed_states.append((manager._manager_state, manager._environment_exists))
+        return True
+
+    manager._worker_command_exec_loop_stop = _worker_command_exec_loop_stop
+    manager._watchdog_join_re_worker = _watchdog_join_re_worker
+    manager._set_manager_state = RunEngineManager._set_manager_state.__get__(manager)
+
+    async def run_test():
+        manager._exec_loop_deactivated_event = asyncio.Event()
+        task = asyncio.create_task(manager._set_manager_state(MState.PAUSED))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not task.done()
+
+        await manager._handle_worker_unexpected_exit()
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(run_test())
+
+    assert observed_states == [(MState.DESTROYING_ENVIRONMENT, True)] * 2
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False

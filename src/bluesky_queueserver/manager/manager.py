@@ -686,6 +686,9 @@ class RunEngineManager(Process):
             # Cancel any operation of opening/closing the environment
             if self._fut_manager_task_completed and not self._fut_manager_task_completed.done():
                 self._fut_manager_task_completed.set_result(False)
+            # Release pending tasks waiting for the execution loop to stop (IPython kernel)
+            if self._exec_loop_deactivated_event and not self._exec_loop_deactivated_event.is_set():
+                self._exec_loop_deactivated_event.set()
             asyncio.ensure_future(self._execute_background_task(self._kill_re_worker_task()))
         else:
             accepted = False
@@ -987,21 +990,28 @@ class RunEngineManager(Process):
                 f"Attempting to set invalid state: {state!r}. Only 'idle' or 'paused' states are allowed."
             )
 
+        def env_lost():
+            # The environment was destroyed or the worker terminated while waiting. The state
+            #   is managed by the code that handles the loss of the environment.
+            return (self._manager_state == MState.DESTROYING_ENVIRONMENT) or not self._environment_exists
+
         if self._use_ipython_kernel:
             await self._worker_command_exec_loop_stop()
             await self._worker_request_state()
 
-            self._exec_loop_deactivated_event.clear()
-            await self._exec_loop_deactivated_event.wait()
+            if not env_lost():
+                self._exec_loop_deactivated_event.clear()
+                await self._exec_loop_deactivated_event.wait()
 
-        self._manager_state = state
-        self._re_pause_pending = False  # MState.EXECUTING_QUEUE
-        self._running_task_uid = None  # MState.EXECUTING_TASK
+        if not env_lost():
+            self._manager_state = state
+            self._re_pause_pending = False  # MState.EXECUTING_QUEUE
+            self._running_task_uid = None  # MState.EXECUTING_TASK
 
-        if state == MState.IDLE:
-            await self._queue_stop_deactivate()  # MState.EXECUTING_QUEUE
-        if autostart_disable:
-            await self._autostart_disable()
+            if state == MState.IDLE:
+                await self._queue_stop_deactivate()  # MState.EXECUTING_QUEUE
+            if autostart_disable:
+                await self._autostart_disable()
 
         if coro:
             await coro()

@@ -804,6 +804,13 @@ Execution     The request initiates the sequence of destroying the environment.
               'destroying_environment' while operation is in progress and switch to 'idle' when
               the operation completes and 'worker_environment_exists' is set False if environment
               was destroyed successfully.
+
+              The request is not needed if the worker process terminated unexpectedly (e.g. was
+              killed by the OS): RE Manager detects the terminated process, sets
+              'worker_environment_exists' False and switches to 'idle' state automatically.
+              The running plan is added to history with the message 'RE Worker process
+              terminated unexpectedly' and pushed back to the queue, and queue autostart
+              is disabled.
 ============  =========================================================================================
 
 

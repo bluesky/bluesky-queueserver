@@ -51,6 +51,15 @@ Fixed
   when the environment was closed. Closing of the environment is now completed only after all
   handlers are executed (see :ref:`exit_handlers_in_startup_code`).
 
+- RE Manager now detects unexpected termination of the RE Worker process (e.g. the process is
+  killed by the OS or crashes) while the environment is open, being opened or being closed.
+  Previously RE Manager continued to report the existing environment and the running plan
+  until the environment was destroyed or RE Manager was restarted. Now the environment is
+  reported as closed and RE Manager switches to ``idle`` state within a few seconds.
+  The running plan is added to history with ``exit_status='failed'``, the message
+  ``'RE Worker process terminated unexpectedly'`` and the UIDs of the started runs and pushed
+  back to the front of the queue. Queue autostart is disabled.
+
 v0.0.27 (2026-11-16)
 ====================
 

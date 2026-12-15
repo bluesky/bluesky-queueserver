@@ -60,6 +60,13 @@ Fixed
   ``'RE Worker process terminated unexpectedly'`` and the UIDs of the started runs and pushed
   back to the front of the queue. Queue autostart is disabled.
 
+- Console output, logs and status messages could stop being printed and published, and RE Manager
+  could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed
+  while writing console output (e.g. killed by the OS, by ``environment_destroy`` API or by restart
+  of unresponsive RE Manager). The processes shared a single queue for collecting output and
+  the queue lock held by the killed process was never released. Now the output of each process
+  is collected in a separate queue, which is discarded after the process exits.
+
 v0.0.27 (2026-11-16)
 ====================
 

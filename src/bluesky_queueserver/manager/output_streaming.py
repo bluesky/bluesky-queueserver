@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import queue
 import sys
 import threading
 import time as ttime
@@ -165,6 +166,95 @@ def setup_log_streaming(*, msg_queue):
         return
 
     logging.getLogger().addHandler(LogStreamHandler(msg_queue=msg_queue))
+
+
+class MsgQueueRelay:
+    """
+    Relay messages from the queue used for collecting output of a single process (e.g. RE Worker
+    or RE Manager) to the destination queue, which is read by the publishing thread. Each process
+    is expected to have a separate source queue. If the process is killed while writing to
+    the queue, the lock of ``multiprocessing.Queue`` may never be released, which blocks all other
+    processes writing to the same queue. A separate queue for each process prevents a terminated
+    process from blocking the output of other processes.
+
+    Call ``finish()`` once the process exits or is terminated. The relay thread then copies all
+    remaining messages from the source queue to the destination queue and exits. Copying of
+    the remaining messages is limited by ``drain_timeout``.
+
+    Parameters
+    ----------
+    src_queue : multiprocessing.Queue
+        The queue used for collecting messages from the process.
+    dst_queue : queue.Queue or multiprocessing.Queue
+        The destination queue.
+    name : str
+        Name of the thread.
+    drain_timeout : float
+        Maximum time (in seconds) for copying the remaining messages after ``finish()`` is called.
+    """
+
+    def __init__(self, *, src_queue, dst_queue, name="RE Msg Queue Relay", drain_timeout=2):
+        self._src_queue = src_queue
+        self._dst_queue = dst_queue
+        self._thread_name = name
+        self._drain_timeout = drain_timeout
+        self._polling_timeout = 0.1  # in sec.
+
+        self._thread = None
+        self._finish_deadline = None  # Set when 'finish()' is called
+
+    def start(self):
+        """
+        Start the thread that relays messages.
+        """
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._relay_thread, name=self._thread_name, daemon=True)
+            self._thread.start()
+
+    def finish(self):
+        """
+        Request the thread to copy the remaining messages and exit. The function does not wait
+        for the thread to exit (use ``join()``).
+        """
+        if self._finish_deadline is None:
+            self._finish_deadline = ttime.monotonic() + self._drain_timeout
+
+    def join(self, timeout=None):
+        """
+        Wait for the thread to exit.
+        """
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def is_alive(self):
+        """
+        Returns ``True`` if the thread is running.
+        """
+        return self._thread is not None and self._thread.is_alive()
+
+    def _relay_thread(self):
+        while True:
+            try:
+                msg = self._src_queue.get(block=True, timeout=self._polling_timeout)
+                self._dst_queue.put(msg)
+            except queue.Empty:
+                # All messages are copied
+                if self._finish_deadline is not None:
+                    break
+            except Exception as ex:
+                # The message can not be read (e.g. the process was killed while writing it)
+                if self._finish_deadline is not None:
+                    break
+                logger.debug("Failed to relay a message: %s", ex)
+
+            if (self._finish_deadline is not None) and (ttime.monotonic() > self._finish_deadline):
+                logger.warning("Thread '%s': timeout while copying remaining messages.", self._thread_name)
+                break
+
+        try:
+            self._src_queue.close()
+        except Exception:
+            pass
 
 
 _default_zmq_console_topic = "QS_Console"

@@ -1,4 +1,6 @@
 import asyncio
+import os
+import subprocess
 import time as ttime
 
 import pytest
@@ -157,15 +159,10 @@ def test_worker_unexpected_exit_04_opening(tmp_path, re_manager_cmd):  # noqa: F
     The worker process is killed while the environment is opened (startup code kills the process).
     RE Manager returns to 'idle' state instead of waiting in 'creating_environment' state.
     """
-    # The delay allows the worker to finish sending console output to the shared message queue.
-    #   If the process is killed while writing to the queue, the queue lock is never released
-    #   and console output of all processes (including RE Manager) is blocked.
     code = """
 import os
 import signal
-import time
 
-time.sleep(1)
 os.kill(os.getpid(), signal.SIGKILL)
 """
     pc_path = copy_default_profile_collection(tmp_path)
@@ -215,6 +212,69 @@ atexit.register(_exit_handler)
     assert status["worker_environment_exists"] is False
 
     _open_environment()
+
+
+def test_worker_unexpected_exit_06_output_lock(tmp_path, re_manager_cmd):  # noqa: F811
+    """
+    The worker process is killed while holding the lock of the queue used for streaming its
+    console output. The lock is never released. The output of RE Manager and of the new worker
+    process must not be blocked, and RE Manager must be able to exit.
+
+    The scenario is reproduced deterministically: the worker acquires the write lock of its output
+    queue (private attribute of ``multiprocessing.Queue``) and kills itself. The test verifies that
+    the messages printed by RE Manager after the incident ('RE Worker process terminated unexpectedly')
+    and by the new worker are present in the console output and that RE Manager is stopped in
+    orderly way.
+    """
+    marker = "OUTPUT_OF_THE_NEW_WORKER_IS_NOT_BLOCKED"
+
+    # The output of RE Manager is saved to file: the pipe may fill up and block RE Manager.
+    stdout_path = os.path.join(tmp_path, "re_manager_stdout.txt")
+    pc_path = copy_default_profile_collection(tmp_path)
+
+    script_lock_and_kill = """
+import os
+import signal
+import sys
+import threading
+
+def _lock_and_kill():
+    sys.__stdout__._msg_queue._wlock.acquire()
+    os.kill(os.getpid(), signal.SIGKILL)
+
+threading.Timer(1, _lock_and_kill).start()
+"""
+
+    with open(stdout_path, "w") as f_stdout:
+        re_manager = re_manager_cmd(["--startup-dir", pc_path], stdout=f_stdout, stderr=f_stdout)
+        try:
+            _open_environment()
+
+            resp, _ = zmq_request("script_upload", params={"script": script_lock_and_kill})
+            assert resp["success"] is True, f"resp={resp}"
+            assert wait_for_condition(time=timeout_detect, condition=condition_environment_closed)
+
+            _open_environment()
+            resp, _ = zmq_request("script_upload", params={"script": f"print({marker!r})"})
+            assert resp["success"] is True, f"resp={resp}"
+            ttime.sleep(2)
+
+            stopped = True
+            try:
+                re_manager.stop_manager()
+            except BaseException:
+                stopped = False
+        finally:
+            # The processes may not respond to SIGTERM if output is blocked. Kill all processes
+            #   started for this test, so that they don't interfere with the following tests.
+            subprocess.run(["pkill", "-KILL", "-f", pc_path])
+
+    assert stopped, "RE Manager failed to stop"
+
+    with open(stdout_path) as f:
+        output = f.read()
+    assert err_msg_terminated in output
+    assert marker in output
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ import pytest
 from bluesky_queueserver.manager.comms import ZMQEncoding, process_zmq_encoding_name
 from bluesky_queueserver.manager.output_streaming import (
     ConsoleOutputStream,
+    MsgQueueRelay,
     PublishZMQStreamOutput,
     ReceiveConsoleOutput,
     ReceiveConsoleOutputAsync,
@@ -590,3 +591,100 @@ def test_ConsoleOutput_zmq_encoding_1(zmq_encoding):
 
     rco2 = ReceiveConsoleOutputAsync(**params)
     assert rco2._encoding == encoding
+
+
+# =======================================================================================
+#                              Class 'MsgQueueRelay'
+
+
+def test_MsgQueueRelay_01():
+    """
+    ``MsgQueueRelay``: messages are relayed in the original order. The thread exits after
+    ``finish()`` is called.
+    """
+    src_queue, dst_queue = multiprocessing.Queue(), queue.Queue()
+    relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue)
+    relay.start()
+
+    msgs = [{"msg": f"message-{n}"} for n in range(100)]
+    for msg in msgs:
+        src_queue.put(msg)
+
+    msgs_received = [dst_queue.get(timeout=5) for _ in msgs]
+    assert msgs_received == msgs
+    assert relay.is_alive()
+
+    relay.finish()
+    relay.join(timeout=5)
+    assert not relay.is_alive()
+    assert dst_queue.empty()
+
+
+def test_MsgQueueRelay_02():
+    """
+    ``MsgQueueRelay``: all messages remaining in the source queue are relayed after ``finish()``
+    is called. In the test, ``finish()`` is called before the thread is started.
+    """
+    src_queue, dst_queue = multiprocessing.Queue(), queue.Queue()
+
+    msgs = [{"msg": f"message-{n}"} for n in range(1000)]
+    for msg in msgs:
+        src_queue.put(msg)
+    ttime.sleep(0.5)  # Wait until the messages are written to the pipe
+
+    relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue)
+    relay.finish()
+    relay.start()
+    relay.join(timeout=5)
+    assert not relay.is_alive()
+
+    msgs_received = []
+    while not dst_queue.empty():
+        msgs_received.append(dst_queue.get_nowait())
+    assert msgs_received == msgs
+
+
+def test_MsgQueueRelay_03():
+    """
+    ``MsgQueueRelay``: the thread exits promptly if ``finish()`` is called and the source queue is empty.
+    """
+    src_queue, dst_queue = multiprocessing.Queue(), queue.Queue()
+    relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue)
+    relay.start()
+
+    t_start = ttime.monotonic()
+    relay.finish()
+    relay.join(timeout=5)
+    assert not relay.is_alive()
+    assert ttime.monotonic() - t_start < 1
+
+
+def test_MsgQueueRelay_04():
+    """
+    ``MsgQueueRelay``: copying of the remaining messages is limited by ``drain_timeout``
+    if messages keep arriving.
+    """
+    src_queue, dst_queue = multiprocessing.Queue(), queue.Queue()
+    relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue, drain_timeout=0.5)
+    relay.start()
+
+    stop_writing = threading.Event()
+
+    def writer():
+        while not stop_writing.is_set():
+            src_queue.put({"msg": "message"})
+            ttime.sleep(0.01)
+
+    th = threading.Thread(target=writer, daemon=True)
+    th.start()
+    ttime.sleep(0.2)
+
+    try:
+        t_start = ttime.monotonic()
+        relay.finish()
+        relay.join(timeout=5)
+        assert not relay.is_alive()
+        assert 0.4 < ttime.monotonic() - t_start < 1.5
+    finally:
+        stop_writing.set()
+        th.join()

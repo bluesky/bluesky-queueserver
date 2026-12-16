@@ -704,3 +704,40 @@ def test_MsgQueueRelay_05():
     src_queue.close()
     relay.join(timeout=5)
     assert not relay.is_alive()
+
+
+@pytest.mark.parametrize("start_method", multiprocessing.get_all_start_methods())
+def test_MsgQueueRelay_06(start_method):
+    """
+    ``MsgQueueRelay``: messages written by child processes are relayed with all supported
+    start methods (the default method depends on the platform and Python version: 'fork'
+    for Python 3.11-3.13 and 'forkserver' for Python 3.14 on Linux). A process is killed while
+    the relay is running, then the relay is finished and a new queue and relay are used
+    for the next process (as RE Worker is restarted).
+    """
+    ctx = multiprocessing.get_context(start_method)
+    dst_queue = queue.Queue()
+
+    for n in range(2):
+        src_queue = ctx.Queue()
+        relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue)
+        relay.start()
+
+        p = ctx.Process(target=push_info_to_msg_queue, kwargs={"key": "k", "msg": n, "msg_queue": src_queue})
+        p.start()
+        p.join(timeout=10)
+        assert p.exitcode == 0
+
+        p_kill = ctx.Process(target=ttime.sleep, args=(60,))
+        p_kill.start()
+        p_kill.kill()
+        p_kill.join(timeout=10)
+        assert p_kill.exitcode == -9
+
+        relay.finish()
+        relay.join(timeout=5)
+        assert not relay.is_alive()
+
+        msg = dst_queue.get(timeout=1)
+        assert msg["msg"] == {"k": n}
+        assert dst_queue.empty()

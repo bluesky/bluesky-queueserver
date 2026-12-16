@@ -2,6 +2,7 @@ import asyncio
 import copy
 import enum
 import logging
+import signal
 import time as ttime
 import uuid
 from datetime import datetime
@@ -43,6 +44,36 @@ def _generate_uid():
         Run List UID
     """
     return str(uuid.uuid4())
+
+
+_err_msg_worker_terminated = "RE Worker process terminated unexpectedly"
+
+
+def _format_worker_exit_msg(exitcode):
+    """
+    Format the error message reported when RE Worker process terminated unexpectedly.
+    The exit code is appended to the message if it is known. Negative exit code ``-N``
+    means that the process was terminated by signal ``N``.
+
+    Parameters
+    ----------
+    exitcode : int or None
+        Exit code of the process (``multiprocessing.Process.exitcode``) or ``None`` if unknown.
+
+    Returns
+    -------
+    str
+        Formatted error message.
+    """
+    if not isinstance(exitcode, int) or isinstance(exitcode, bool):
+        return _err_msg_worker_terminated
+    if exitcode < 0:
+        try:
+            sig_name = signal.Signals(-exitcode).name
+        except ValueError:
+            sig_name = f"signal {-exitcode}"
+        return f"{_err_msg_worker_terminated} (exit code {exitcode}, {sig_name})"
+    return f"{_err_msg_worker_terminated} (exit code {exitcode})"
 
 
 # TODO: this is incomplete set of states. Expect it to be expanded.
@@ -655,11 +686,11 @@ class RunEngineManager(Process):
             if self._manager_state == MState.DESTROYING_ENVIRONMENT:
                 return False, err_destroyed
 
-            if not await self._confirm_re_worker_exit():
-                success = False
-                err_msg = "Failed to confirm closing of RE Worker thread"
-            else:
-                await self._task_results.clear_running_tasks()
+            success, err_msg = await self._confirm_re_worker_exit()
+            if not success:
+                err_msg = f"Failed to confirm closing of RE Worker process: {err_msg}"
+            # The environment is considered closed even if the exit is not confirmed.
+            await self._task_results.clear_running_tasks()
         else:
             logger.error("Environment can not be closed: %s", err_msg)
 
@@ -737,6 +768,7 @@ class RunEngineManager(Process):
         self._environment_exists = False
         self._worker_state_info = None
         self._running_task_uid = None
+        self._re_pause_pending = False
         if self._re_run_list:
             # The runs of the terminated plan are no longer active
             self._re_run_list = []
@@ -757,13 +789,15 @@ class RunEngineManager(Process):
         finally:
             self._status_update()
 
-    async def _handle_worker_unexpected_exit(self):
+    async def _handle_worker_unexpected_exit(self, exitcode=None):
         """
         Restore the state of RE Manager after the worker process terminated unexpectedly
         (e.g. killed by the OS or crashed). The function is called only if Watchdog confirmed
-        that the process is not alive.
+        that the process is not alive. ``exitcode`` is the exit code of the worker process
+        (``None`` if unknown).
         """
-        logger.error("RE Worker process terminated unexpectedly. Updating the state of RE Manager ...")
+        err_msg = _format_worker_exit_msg(exitcode)
+        logger.error("%s. Updating the state of RE Manager ...", err_msg)
 
         # Switching to 'destroying_environment' state stops periodic polling of the worker and
         #   makes pending tasks that open/close the environment exit without changing the state.
@@ -780,8 +814,6 @@ class RunEngineManager(Process):
         run_uids = [_["uid"] for _ in run_list]
         scan_ids = [_["scan_id"] for _ in run_list]
 
-        self._re_pause_pending = False
-
         try:
             if item_running:
                 # The plan that is pushed back to the queue may have caused the crash: do not restart
@@ -794,7 +826,7 @@ class RunEngineManager(Process):
             # The state must be restored even if the steps above fail, otherwise RE Manager
             #   remains in 'destroying_environment' state.
             await self._worker_environment_lost(
-                item_err_msg="RE Worker process terminated unexpectedly",
+                item_err_msg=err_msg,
                 clear_running_tasks=True,
                 run_uids=run_uids,
                 scan_ids=scan_ids,
@@ -859,10 +891,10 @@ class RunEngineManager(Process):
                 if n_missed >= n_missed_max:
                     n_missed = 0
                     try:
-                        worker_alive = await self._watchdog_is_worker_alive()
+                        worker_alive, exitcode = await self._watchdog_worker_status()
                         # The state may have changed while waiting for the response from Watchdog.
                         if (worker_alive is False) and worker_expected():
-                            await self._handle_worker_unexpected_exit()
+                            await self._handle_worker_unexpected_exit(exitcode=exitcode)
                     except Exception as ex:
                         logger.exception("Failed to process unexpected exit of RE Worker: %s", ex)
                 continue
@@ -985,6 +1017,15 @@ class RunEngineManager(Process):
 
         self._status_update()
 
+    def _is_environment_lost(self):
+        """
+        Returns ``True`` if the environment is being destroyed or does not exist. Used by pending
+        tasks that communicate with the worker: if the environment was destroyed or the worker
+        terminated while the task was waiting, the state of RE Manager is managed by the code
+        that handles the loss of the environment and must not be changed by the task.
+        """
+        return (self._manager_state == MState.DESTROYING_ENVIRONMENT) or not self._environment_exists
+
     async def _set_manager_state(self, state, *, coro=None, autostart_disable=False):
         """
         Set manager state to ``MState.IDLE`` or ``MState.PAUSE``. When using IPython kernel,
@@ -996,20 +1037,15 @@ class RunEngineManager(Process):
                 f"Attempting to set invalid state: {state!r}. Only 'idle' or 'paused' states are allowed."
             )
 
-        def env_lost():
-            # The environment was destroyed or the worker terminated while waiting. The state
-            #   is managed by the code that handles the loss of the environment.
-            return (self._manager_state == MState.DESTROYING_ENVIRONMENT) or not self._environment_exists
-
         if self._use_ipython_kernel:
             await self._worker_command_exec_loop_stop()
             await self._worker_request_state()
 
-            if not env_lost():
+            if not self._is_environment_lost():
                 self._exec_loop_deactivated_event.clear()
                 await self._exec_loop_deactivated_event.wait()
 
-        if not env_lost():
+        if not self._is_environment_lost():
             self._manager_state = state
             self._re_pause_pending = False  # MState.EXECUTING_QUEUE
             self._running_task_uid = None  # MState.EXECUTING_TASK
@@ -1242,6 +1278,14 @@ class RunEngineManager(Process):
             if next_item["item_type"] == "plan":
                 # Reset RE environment (worker)
                 success, err_msg = await self._worker_command_reset_worker()
+                # If the environment was destroyed or the worker terminated while waiting for
+                #   the response, the state of RE Manager is managed by the code that handles
+                #   the loss of the environment and must not be changed here, since the environment
+                #   may already be opened again. The item is not started.
+                if self._is_environment_lost():
+                    err_msg = f"Failed to reset RE Worker: the environment was lost. {err_msg}".strip()
+                    logger.error(err_msg)
+                    return False, err_msg
                 if not success:
                     self._manager_state = MState.IDLE
                     err_msg = f"Failed to reset RE Worker: {err_msg}"
@@ -1274,6 +1318,13 @@ class RunEngineManager(Process):
                 logger.info("Starting the plan:\n%s.", ppfl(plan_info))
 
                 success, err_msg = await self._worker_command_run_plan(plan_info)
+                if self._is_environment_lost():
+                    # The environment was destroyed or the worker terminated while waiting for
+                    #   the response. The running item and the state of RE Manager are managed by
+                    #   the code that handles the loss of the environment.
+                    err_msg = f"Failed to start the plan: the environment was lost. {err_msg}".strip()
+                    logger.error(err_msg)
+                    return False, err_msg
                 if not success:
                     await self._plan_queue.set_processed_item_as_stopped(
                         exit_status="failed", run_uids=[], scan_ids=[], err_msg=err_msg, err_tb=""
@@ -1958,17 +2009,28 @@ class RunEngineManager(Process):
             success = False
         return success
 
+    async def _watchdog_worker_status(self):
+        """
+        Check if RE Worker process is alive. Returns a tuple ``(worker_alive, exitcode)``.
+        ``worker_alive`` is ``True`` or ``False`` if Watchdog responded and ``None`` if
+        the request timed out (state unknown). ``exitcode`` is the exit code of the worker
+        process or ``None`` if the process is alive or the exit code is unknown.
+        """
+        try:
+            response = await self._comm_to_watchdog.send_msg("is_worker_alive")
+            worker_alive = response["worker_alive"]
+            exitcode = response.get("exitcode", None)
+        except TimeoutError as ex:
+            logger.error("Timeout while checking if RE Worker process is alive: %s", ex)
+            worker_alive, exitcode = None, None
+        return worker_alive, exitcode
+
     async def _watchdog_is_worker_alive(self):
         """
         Check if RE Worker process is alive. Returns ``True`` or ``False`` if Watchdog
         responded and ``None`` if the request timed out (state unknown).
         """
-        try:
-            response = await self._comm_to_watchdog.send_msg("is_worker_alive")
-            worker_alive = response["worker_alive"]
-        except TimeoutError as ex:
-            logger.error("Timeout while checking if RE Worker process is alive: %s", ex)
-            worker_alive = None
+        worker_alive, _ = await self._watchdog_worker_status()
         return worker_alive
 
     async def _watchdog_manager_stopping(self):

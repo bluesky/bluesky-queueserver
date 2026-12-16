@@ -32,8 +32,10 @@ class ConsoleOutputStream(io.TextIOBase):
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
-        Reference to the queue used for collecting messages.
+    msg_queue : queue.Queue or multiprocessing.Queue
+        Reference to the queue used for collecting messages. In the main process, the messages
+        are put directly in the queue read by the publishing thread (``queue.Queue``). RE Manager
+        and RE Worker processes use separate ``multiprocessing.Queue`` objects (see ``MsgQueueRelay``).
     """
 
     def __init__(self, *, msg_queue):
@@ -72,7 +74,7 @@ def setup_console_output_redirection(msg_queue):
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
+    msg_queue : queue.Queue or multiprocessing.Queue
         Queue that is used to collect console output messages.
     """
     if msg_queue:
@@ -277,12 +279,13 @@ class PublishZMQStreamOutput:
     The queue is expected to be filled with messages in the format
     ``{"time": <timestamp>, "msg": <text message>}``. The object of the class
     receives the reference to the queue during initialization. The collected messages
-    are published as they are added to the queue. The messages may be collected
-    in multiple processes.
+    are published as they are added to the queue. The messages produced by other processes
+    (RE Manager and RE Worker) are collected in separate per-process queues and relayed to
+    this queue by ``MsgQueueRelay`` threads.
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
+    msg_queue : queue.Queue or multiprocessing.Queue
         Reference to the queue object, used for collecting of the output messages.
         The messages added to the queue will be automatically published to 0MQ socket.
     console_output_on : boolean

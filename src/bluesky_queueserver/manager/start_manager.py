@@ -192,14 +192,17 @@ class WatchdogProcess:
     def _is_worker_alive_handler(self):
         """
         Checks if RE Worker process is in running state. It doesn't mean that it is responsive.
+        Also returns the exit code of the process (``None`` if the process is alive or
+        the exit code is not available).
         """
         is_alive = False
         if hasattr(self._re_worker, "is_alive"):
             is_alive = self._re_worker.is_alive()
+        exitcode = None if is_alive else getattr(self._re_worker, "exitcode", None)
         if not is_alive:
             # The worker process may have exited unexpectedly
             self._finish_worker_msg_relay()
-        return {"worker_alive": is_alive}
+        return {"worker_alive": is_alive, "exitcode": exitcode}
 
     def _manager_stopping_handler(self):
         """

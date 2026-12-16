@@ -809,8 +809,10 @@ Execution     The request initiates the sequence of destroying the environment.
               killed by the OS): RE Manager detects the terminated process, sets
               'worker_environment_exists' False and switches to 'idle' state automatically.
               The running plan is added to history with the message 'RE Worker process
-              terminated unexpectedly' and pushed back to the queue, and queue autostart
-              is disabled. If no plan was running, the autostart mode is not changed.
+              terminated unexpectedly' followed by the exit code of the process if it is known
+              (e.g. 'RE Worker process terminated unexpectedly (exit code -9, SIGKILL)') and
+              pushed back to the queue, and queue autostart is disabled. If no plan was running,
+              the autostart mode is not changed.
 ============  =========================================================================================
 
 

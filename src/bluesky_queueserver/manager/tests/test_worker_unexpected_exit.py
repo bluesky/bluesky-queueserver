@@ -6,7 +6,7 @@ import time as ttime
 import pytest
 
 from bluesky_queueserver.manager.comms import CommTimeoutError
-from bluesky_queueserver.manager.manager import RunEngineManager
+from bluesky_queueserver.manager.manager import RunEngineManager, _format_worker_exit_msg
 
 from .common import (  # noqa: F401
     _user,
@@ -29,6 +29,8 @@ timeout_env_open = 10
 timeout_detect = 10
 
 err_msg_terminated = "RE Worker process terminated unexpectedly"
+# The message reported if the worker process is killed with SIGKILL
+err_msg_killed = f"{err_msg_terminated} (exit code -9, SIGKILL)"
 
 # The script kills the worker process with a delay, so that the request to upload the script
 #   is completed before the process is killed.
@@ -135,7 +137,7 @@ def test_worker_unexpected_exit_02_plan(re_manager):  # noqa: F811
     assert resp["success"] is True
     result = resp["items"][0]["result"]
     assert result["exit_status"] == "failed"
-    assert result["msg"] == err_msg_terminated
+    assert result["msg"] == err_msg_killed
     assert len(result["run_uids"]) == 1
     assert len(result["scan_ids"]) == 1
 
@@ -290,22 +292,24 @@ threading.Timer(1, _lock_and_kill).start()
 
     with open(stdout_path) as f:
         output = f.read()
-    assert err_msg_terminated in output
+    assert err_msg_killed in output
     assert marker in output
 
 
 @pytest.mark.parametrize(
-    "response, expected",
+    "response, expected, expected_exitcode",
     [
-        ({"worker_alive": True}, True),
-        ({"worker_alive": False}, False),
-        (CommTimeoutError("timeout"), None),
+        ({"worker_alive": True, "exitcode": None}, True, None),
+        ({"worker_alive": False, "exitcode": -9}, False, -9),
+        ({"worker_alive": False}, False, None),  # 'exitcode' is missing in the response
+        (CommTimeoutError("timeout"), None, None),
     ],
 )
-def test_watchdog_is_worker_alive(response, expected):
+def test_watchdog_is_worker_alive(response, expected, expected_exitcode):
     """
-    ``_watchdog_is_worker_alive`` reports unknown state (``None``) if Watchdog does not respond,
-    so that the worker is never considered dead because of a communication timeout.
+    ``_watchdog_is_worker_alive`` and ``_watchdog_worker_status`` report unknown state (``None``)
+    if Watchdog does not respond, so that the worker is never considered dead because of
+    a communication timeout. ``_watchdog_worker_status`` also returns the exit code.
     """
 
     class _Comm:
@@ -317,9 +321,34 @@ def test_watchdog_is_worker_alive(response, expected):
 
     class _Manager:
         _comm_to_watchdog = _Comm()
+        _watchdog_worker_status = RunEngineManager._watchdog_worker_status
 
     result = asyncio.run(RunEngineManager._watchdog_is_worker_alive(_Manager()))
     assert result is expected
+
+    worker_alive, exitcode = asyncio.run(RunEngineManager._watchdog_worker_status(_Manager()))
+    assert worker_alive is expected
+    assert exitcode == expected_exitcode
+
+
+# fmt: off
+@pytest.mark.parametrize("exitcode, expected", [
+    (-9, f"{err_msg_terminated} (exit code -9, SIGKILL)"),
+    (-11, f"{err_msg_terminated} (exit code -11, SIGSEGV)"),
+    (-6, f"{err_msg_terminated} (exit code -6, SIGABRT)"),
+    (1, f"{err_msg_terminated} (exit code 1)"),
+    (0, f"{err_msg_terminated} (exit code 0)"),
+    (-1000, f"{err_msg_terminated} (exit code -1000, signal 1000)"),
+    (None, err_msg_terminated),
+    ("abc", err_msg_terminated),
+])
+# fmt: on
+def test_format_worker_exit_msg(exitcode, expected):
+    """
+    ``_format_worker_exit_msg``: the exit code is appended to the message if it is known.
+    The name of the signal is added for negative exit codes.
+    """
+    assert _format_worker_exit_msg(exitcode) == expected
 
 
 @pytest.fixture
@@ -404,7 +433,7 @@ def test_periodic_worker_state_request_watchdog_error(fast_sleep):
     """
     from bluesky_queueserver.manager.manager import MState
 
-    responses = [RuntimeError("Unexpected error"), False]
+    responses = [RuntimeError("Unexpected error"), (False, -9)]
 
     class _Manager:
         _environment_exists = True
@@ -412,17 +441,19 @@ def test_periodic_worker_state_request_watchdog_error(fast_sleep):
 
         def __init__(self):
             self.handler_called = asyncio.Event()
+            self.exitcode = None
 
         async def _worker_request_state(self):
             return None, "Timeout occurred while processing the request"
 
-        async def _watchdog_is_worker_alive(self):
+        async def _watchdog_worker_status(self):
             response = responses.pop(0)
             if isinstance(response, Exception):
                 raise response
             return response
 
-        async def _handle_worker_unexpected_exit(self):
+        async def _handle_worker_unexpected_exit(self, exitcode=None):
+            self.exitcode = exitcode
             self.handler_called.set()
 
     async def run_test():
@@ -432,6 +463,8 @@ def test_periodic_worker_state_request_watchdog_error(fast_sleep):
             # Times out if the polling loop exited after the exception.
             await asyncio.wait_for(manager.handler_called.wait(), timeout=5)
             assert not task.done()
+            # The exit code reported by Watchdog is passed to the handler
+            assert manager.exitcode == -9
         finally:
             task.cancel()
 
@@ -468,6 +501,28 @@ def test_kill_re_worker_task_exception(fast_sleep):
     assert manager.env_lost_params["clear_running_tasks"] is False
 
 
+def test_kill_re_worker_task_clears_pause_pending(fast_sleep):
+    """
+    ``_kill_re_worker_task``: destroying the environment clears the pending pause request
+    (``pause_pending`` status flag), the same as unexpected termination of the worker process.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=True)
+
+    async def _watchdog_kill_re_worker():
+        return True
+
+    manager._watchdog_kill_re_worker = _watchdog_kill_re_worker
+    success, _ = asyncio.run(RunEngineManager._kill_re_worker_task(manager))
+
+    assert success is True
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._re_pause_pending is False
+    assert manager._plan_queue.item_stopped_params["err_msg"] == "RE Worker environment was destroyed"
+
+
 def _create_manager_stub(*, env_open, failing_step=None):
     """
     Create a stub replacing RE Manager for testing ``_handle_worker_unexpected_exit``. The real
@@ -502,6 +557,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
     class _Manager:
         _handle_worker_unexpected_exit = RunEngineManager._handle_worker_unexpected_exit
         _worker_environment_lost = RunEngineManager._worker_environment_lost
+        _is_environment_lost = RunEngineManager._is_environment_lost
 
         def __init__(self):
             if env_open:
@@ -547,9 +603,13 @@ def _create_manager_stub(*, env_open, failing_step=None):
         async def _worker_request_state(self):
             return None, "Timeout occurred while processing the request"
 
-        async def _watchdog_is_worker_alive(self):
+        async def _watchdog_worker_status(self):
             self.n_watchdog_requests += 1
-            return False
+            return False, -9
+
+        async def _watchdog_is_worker_alive(self):
+            worker_alive, _ = await self._watchdog_worker_status()
+            return worker_alive
 
     return _Manager()
 
@@ -647,6 +707,8 @@ def test_periodic_worker_state_request_handler_error(fast_sleep):
     assert manager._manager_state == MState.IDLE
     assert manager._environment_exists is False
     assert manager.n_watchdog_requests == 1
+    # The exit code reported by Watchdog is included in the message
+    assert manager._plan_queue.item_stopped_params["err_msg"] == err_msg_killed
 
 
 def _create_set_state_stub(*, env_lost_before_wait=False):
@@ -661,6 +723,7 @@ def _create_set_state_stub(*, env_lost_before_wait=False):
     class _Manager:
         _set_manager_state = RunEngineManager._set_manager_state
         _kill_re_worker = RunEngineManager._kill_re_worker
+        _is_environment_lost = RunEngineManager._is_environment_lost
 
         def __init__(self):
             self._use_ipython_kernel = True
@@ -866,3 +929,214 @@ def test_handle_worker_unexpected_exit_pending_set_manager_state():
     assert observed_states == [(MState.DESTROYING_ENVIRONMENT, True)] * 2
     assert manager._manager_state == MState.IDLE
     assert manager._environment_exists is False
+
+
+def _create_start_plan_stub(*, pending_request):
+    """
+    Create a stub replacing RE Manager for testing ``_start_plan_task``. The real implementations
+    of ``_start_plan_task`` and ``_is_environment_lost`` are used. The request ``pending_request``
+    (``"reset_worker"`` or ``"run_plan"``) blocks until ``manager.response`` is set. The response
+    is set to ``manager.response_value`` (timeout by default).
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    class _PlanQueue:
+        def __init__(self):
+            self.item_running = False
+            self.item_stopped_params = None
+
+        def get_queue_size(self):
+            return 1
+
+        async def get_item(self, *, pos):
+            return {"item_type": "plan", "name": "count"}
+
+        async def process_next_item(self, item=None):
+            self.item_running = True
+            return {"name": "count", "user": "user", "user_group": "group", "item_uid": "item-uid-1"}
+
+        async def set_processed_item_as_stopped(self, **kwargs):
+            self.item_stopped_params = kwargs
+            self.item_running = False
+
+    class _Manager:
+        _start_plan_task = RunEngineManager._start_plan_task
+        _is_environment_lost = RunEngineManager._is_environment_lost
+        queue_stop_pending = False
+
+        def __init__(self):
+            self._manager_state = MState.STARTING_QUEUE
+            self._environment_exists = True
+            self._re_pause_pending = False
+            self._plan_queue = _PlanQueue()
+            self.request_sent = asyncio.Event()
+            self.response = asyncio.Event()
+            self.response_value = (None, "Timeout occurred while processing the request")
+
+        def _status_update(self):
+            pass
+
+        async def _wait_for_response(self, request):
+            if request != pending_request:
+                return True, ""
+            self.request_sent.set()
+            await self.response.wait()
+            return self.response_value
+
+        async def _worker_command_reset_worker(self):
+            return await self._wait_for_response("reset_worker")
+
+        async def _worker_command_run_plan(self, plan_info):
+            return await self._wait_for_response("run_plan")
+
+    return _Manager()
+
+
+async def _run_start_plan_task(manager, change_state):
+    """
+    Start ``_start_plan_task``, wait until the pending request is sent, call ``change_state()``
+    and complete the request.
+    """
+    task = asyncio.create_task(manager._start_plan_task())
+    await asyncio.wait_for(manager.request_sent.wait(), timeout=5)
+    change_state()
+    manager.response.set()
+    return await asyncio.wait_for(task, timeout=5)
+
+
+# fmt: off
+@pytest.mark.parametrize("pending_request", ["reset_worker", "run_plan"])
+@pytest.mark.parametrize("response_value", [
+    (None, "Timeout occurred while processing the request"),
+    (True, ""),
+])
+# fmt: on
+def test_start_plan_task_env_reopened(pending_request, response_value):
+    """
+    ``_start_plan_task``: the environment is destroyed and opened again while the request to
+    the worker is pending. The task must not change the state of RE Manager ('creating_environment')
+    or the running item when the request completes. Otherwise RE Manager switches to 'idle' state
+    while the new environment is opened, stops monitoring the new worker, and accepts another
+    request to open the environment.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_start_plan_stub(pending_request=pending_request)
+    manager.response_value = response_value
+
+    def reopen_env():
+        # The environment was destroyed (the item is processed by '_worker_environment_lost')
+        #   and opening of the new environment is in progress.
+        manager._plan_queue.item_running = False
+        manager._environment_exists = False
+        manager._manager_state = MState.CREATING_ENVIRONMENT
+
+    success, err_msg = asyncio.run(_run_start_plan_task(manager, reopen_env))
+
+    assert success is False
+    assert "the environment was lost" in err_msg
+    assert manager._manager_state == MState.CREATING_ENVIRONMENT
+    assert manager._plan_queue.item_stopped_params is None
+    # The item is not started if the environment was lost while resetting the worker
+    assert manager._plan_queue.item_running is False
+
+
+@pytest.mark.parametrize("pending_request", ["reset_worker", "run_plan"])
+def test_start_plan_task_env_destroying(pending_request):
+    """
+    ``_start_plan_task``: the worker responds while the environment is being destroyed. The task
+    must not change 'destroying_environment' state, even if the request was successful.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_start_plan_stub(pending_request=pending_request)
+    manager.response_value = (True, "")
+
+    def destroy_env():
+        manager._manager_state = MState.DESTROYING_ENVIRONMENT
+
+    success, _ = asyncio.run(_run_start_plan_task(manager, destroy_env))
+
+    assert success is False
+    assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+    assert manager._plan_queue.item_stopped_params is None
+
+
+# fmt: off
+@pytest.mark.parametrize("pending_request, response_value, state, item_stopped", [
+    ("reset_worker", (None, "Timeout occurred while processing the request"), "idle", False),
+    ("run_plan", (None, "Timeout occurred while processing the request"), "idle", True),
+    ("run_plan", (True, ""), "executing_queue", False),
+])
+# fmt: on
+def test_start_plan_task_env_exists(pending_request, response_value, state, item_stopped):
+    """
+    ``_start_plan_task``: the environment exists when the request completes. The state of
+    RE Manager is changed and the failed item is pushed back to the queue as before.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_start_plan_stub(pending_request=pending_request)
+    manager.response_value = response_value
+
+    success, _ = asyncio.run(_run_start_plan_task(manager, lambda: None))
+
+    assert bool(success) is bool(response_value[0])
+    assert manager._manager_state == MState(state)
+    assert (manager._plan_queue.item_stopped_params is not None) is item_stopped
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_stop_re_worker_task_exit_confirmation(confirmed):
+    """
+    ``_stop_re_worker_task``: the task reports failure if the worker did not confirm the exit.
+    The environment is considered closed and the running tasks are cleared in both cases.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    class _TaskResults:
+        def __init__(self):
+            self.cleared = False
+
+        async def clear_running_tasks(self):
+            self.cleared = True
+
+    class _Manager:
+        _stop_re_worker_task = RunEngineManager._stop_re_worker_task
+
+        def __init__(self):
+            self._manager_state = MState.CLOSING_ENVIRONMENT
+            self._environment_exists = True
+            self._running_task_uid = None
+            self._task_results = _TaskResults()
+
+        def _status_update(self):
+            pass
+
+        async def _worker_command_close_env(self):
+            # The worker is ready to be closed
+            self._fut_manager_task_completed.set_result(True)
+            return True, ""
+
+        async def _confirm_re_worker_exit(self):
+            self._environment_exists = False
+            if confirmed:
+                return True, ""
+            return False, "RE Worker failed to exit (no confirmation)"
+
+    async def run_test():
+        manager = _Manager()
+        manager._loop = asyncio.get_running_loop()
+        return manager, await manager._stop_re_worker_task()
+
+    manager, (success, err_msg) = asyncio.run(run_test())
+
+    assert success is confirmed
+    if confirmed:
+        assert err_msg == ""
+    else:
+        assert "Failed to confirm closing of RE Worker process" in err_msg
+        assert "no confirmation" in err_msg
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._task_results.cleared is True

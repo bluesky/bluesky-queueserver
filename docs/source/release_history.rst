@@ -57,12 +57,23 @@ Fixed
   until the environment was destroyed or RE Manager was restarted. Now the environment is
   reported as closed and RE Manager switches to ``idle`` state within a few seconds.
   The running plan is added to history with ``exit_status='failed'``, the message
-  ``'RE Worker process terminated unexpectedly'`` and the UIDs of the started runs and pushed
-  back to the front of the queue. Queue autostart is disabled if a plan was running.
+  ``'RE Worker process terminated unexpectedly'`` followed by the exit code of the process
+  (e.g. ``'RE Worker process terminated unexpectedly (exit code -9, SIGKILL)'``) and the UIDs
+  of the started runs and pushed back to the front of the queue. The message is also logged.
+  Queue autostart is disabled if a plan was running.
 
 - The list of runs returned by ``re_runs`` API is cleared when the environment is destroyed
   or the RE Worker process terminates unexpectedly. Previously the runs of the interrupted
   plan were reported until the next plan was started.
+
+- The ``pause_pending`` status flag is cleared when the environment is destroyed. Previously
+  the flag remained set until the environment was opened again.
+
+- RE Manager could switch to ``idle`` state while a new environment was being opened, stop
+  monitoring the new worker and accept another request to open the environment. This happened
+  if the environment was destroyed and opened again while the request to start a plan was
+  waiting for the response from the unresponsive worker. The pending request no longer changes
+  the state of RE Manager or the running item if the environment was lost.
 
 - Console output, logs and status messages could stop being printed and published, and RE Manager
   could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed

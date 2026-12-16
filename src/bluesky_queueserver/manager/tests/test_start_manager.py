@@ -440,6 +440,9 @@ def test_WatchdogProcess_8():
     wp._re_worker.join()
     response = wp._re_manager.send_msg_to_watchdog("is_worker_alive")
     assert response["worker_alive"] is False
+    # The emulated worker (thread) has no exit code
+    assert "exitcode" in response
+    assert response["exitcode"] is None
     worker_msg_relay_2.join(timeout=5)
     assert not worker_msg_relay_2.is_alive()
 

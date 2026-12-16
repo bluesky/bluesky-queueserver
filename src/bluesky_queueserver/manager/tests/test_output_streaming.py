@@ -688,3 +688,19 @@ def test_MsgQueueRelay_04():
     finally:
         stop_writing.set()
         th.join()
+
+
+def test_MsgQueueRelay_05():
+    """
+    ``MsgQueueRelay``: the thread exits if the source queue can not be read (e.g. the queue is closed)
+    without waiting for ``finish()``. Otherwise the thread keeps polling the queue in a busy loop.
+    """
+    src_queue, dst_queue = multiprocessing.Queue(), queue.Queue()
+    relay = MsgQueueRelay(src_queue=src_queue, dst_queue=dst_queue)
+    relay.start()
+    ttime.sleep(0.2)
+    assert relay.is_alive()
+
+    src_queue.close()
+    relay.join(timeout=5)
+    assert not relay.is_alive()

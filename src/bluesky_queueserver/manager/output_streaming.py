@@ -246,6 +246,11 @@ class MsgQueueRelay:
                 # All messages are copied
                 if self._finish_deadline is not None:
                     break
+            except (ValueError, OSError, EOFError) as ex:
+                # The queue is closed or the pipe is broken: no more messages can be read.
+                if self._finish_deadline is None:
+                    logger.error("Thread '%s': the source queue can not be read: %s", self._thread_name, ex)
+                break
             except Exception as ex:
                 # The message can not be read (e.g. the process was killed while writing it)
                 if self._finish_deadline is not None:

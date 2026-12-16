@@ -68,9 +68,13 @@ def _check_environment_reopens():
 def test_worker_unexpected_exit_01_idle(re_manager):  # noqa: F811
     """
     The worker process is killed while the environment is idle. RE Manager detects that the
-    environment is closed and the environment can be opened again.
+    environment is closed and the environment can be opened again. Autostart is not disabled,
+    because no plan was running.
     """
     _open_environment()
+
+    resp, _ = zmq_request("queue_autostart", params={"enable": True})
+    assert resp["success"] is True, f"resp={resp}"
 
     resp, _ = zmq_request("script_upload", params={"script": _script_kill_worker, "run_in_background": True})
     assert resp["success"] is True, f"resp={resp}"
@@ -80,6 +84,7 @@ def test_worker_unexpected_exit_01_idle(re_manager):  # noqa: F811
     assert status["worker_environment_state"] == "closed"
     assert status["re_state"] is None
     assert status["items_in_history"] == 0
+    assert status["queue_autostart_enabled"] is True
 
     _check_environment_reopens()
 
@@ -106,6 +111,11 @@ def test_worker_unexpected_exit_02_plan(re_manager):  # noqa: F811
     status = get_manager_status()
     assert status["queue_autostart_enabled"] is True
 
+    resp, _ = zmq_request("re_runs")
+    assert resp["success"] is True, f"resp={resp}"
+    assert len(resp["run_list"]) == 1
+    run_list_uid = resp["run_list_uid"]
+
     resp, _ = zmq_request("script_upload", params={"script": _script_kill_worker, "run_in_background": True})
     assert resp["success"] is True, f"resp={resp}"
 
@@ -128,6 +138,13 @@ def test_worker_unexpected_exit_02_plan(re_manager):  # noqa: F811
     assert result["msg"] == err_msg_terminated
     assert len(result["run_uids"]) == 1
     assert len(result["scan_ids"]) == 1
+
+    # The runs of the interrupted plan are no longer reported
+    resp, _ = zmq_request("re_runs")
+    assert resp["success"] is True, f"resp={resp}"
+    assert resp["run_list"] == []
+    assert resp["run_list_uid"] != run_list_uid
+    assert status["run_list_uid"] == resp["run_list_uid"]
 
     _check_environment_reopens()
 
@@ -500,6 +517,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
                 self._re_run_list = []
                 self._running_task_uid = None
 
+            self._re_run_list_uid = "run-list-uid-1"
             self._re_pause_pending = True
             self._fut_manager_task_completed = None
             self._exec_loop_deactivated_event = None
@@ -508,6 +526,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
             # The list of (manager_state, environment_exists) at each status update
             self.status_updates = []
             self.n_watchdog_requests = 0
+            self.n_autostart_disable = 0
 
         def _status_update(self):
             self.status_updates.append((self._manager_state, self._environment_exists))
@@ -521,6 +540,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
             return True, ""
 
         async def _autostart_disable(self):
+            self.n_autostart_disable += 1
             maybe_fail("autostart")
             return True, ""
 
@@ -535,15 +555,23 @@ def _create_manager_stub(*, env_open, failing_step=None):
 
 
 # fmt: off
-@pytest.mark.parametrize("env_open", [True, False])
-@pytest.mark.parametrize("failing_step", ["join", "queue_stop", "autostart", "item_stopped"])
+@pytest.mark.parametrize("env_open, failing_step", [
+    (True, "join"),
+    (True, "queue_stop"),
+    (True, "autostart"),
+    (True, "item_stopped"),
+    (False, "join"),
+    (False, "queue_stop"),
+    (False, "item_stopped"),
+])
 # fmt: on
 def test_handle_worker_unexpected_exit_failure(env_open, failing_step):
     """
     ``_handle_worker_unexpected_exit``: the state of RE Manager is restored even if one of the steps
     of the cleanup sequence fails. Without this, the exception would leave RE Manager in
     'destroying_environment' state. The test covers the cases when the worker terminated while
-    the environment is open and while the environment is being opened.
+    the environment is open and while the environment is being opened. Autostart is disabled only
+    if a plan is running, so the 'autostart' step is not tested for the environment being opened.
     """
     from bluesky_queueserver.manager.manager import MState
 
@@ -566,8 +594,28 @@ def test_handle_worker_unexpected_exit_failure(env_open, failing_step):
     assert params["run_uids"] == (["run-uid-1"] if env_open else [])
     assert params["scan_ids"] == ([1] if env_open else [])
 
+    # The run list is cleared
+    assert manager._re_run_list == []
+
     # The last status update is published after the state is restored
     assert manager.status_updates[-1] == (MState.IDLE, False)
+
+
+@pytest.mark.parametrize("env_open", [True, False])
+def test_handle_worker_unexpected_exit_autostart_and_run_list(env_open):
+    """
+    ``_handle_worker_unexpected_exit``: autostart is disabled only if a plan was running. The run list
+    is cleared and its UID is changed only if the list was not empty.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=env_open)
+    asyncio.run(manager._handle_worker_unexpected_exit())
+
+    assert manager._manager_state == MState.IDLE
+    assert manager.n_autostart_disable == (1 if env_open else 0)
+    assert manager._re_run_list == []
+    assert (manager._re_run_list_uid != "run-list-uid-1") is env_open
 
 
 def test_periodic_worker_state_request_handler_error(fast_sleep):

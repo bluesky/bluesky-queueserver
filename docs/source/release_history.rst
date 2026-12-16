@@ -58,7 +58,11 @@ Fixed
   reported as closed and RE Manager switches to ``idle`` state within a few seconds.
   The running plan is added to history with ``exit_status='failed'``, the message
   ``'RE Worker process terminated unexpectedly'`` and the UIDs of the started runs and pushed
-  back to the front of the queue. Queue autostart is disabled.
+  back to the front of the queue. Queue autostart is disabled if a plan was running.
+
+- The list of runs returned by ``re_runs`` API is cleared when the environment is destroyed
+  or the RE Worker process terminates unexpectedly. Previously the runs of the interrupted
+  plan were reported until the next plan was started.
 
 - Console output, logs and status messages could stop being printed and published, and RE Manager
   could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed

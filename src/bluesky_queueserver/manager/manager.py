@@ -737,6 +737,10 @@ class RunEngineManager(Process):
         self._environment_exists = False
         self._worker_state_info = None
         self._running_task_uid = None
+        if self._re_run_list:
+            # The runs of the terminated plan are no longer active
+            self._re_run_list = []
+            self._re_run_list_uid = _generate_uid()
 
         try:
             if clear_running_tasks:
@@ -770,17 +774,19 @@ class RunEngineManager(Process):
         if self._exec_loop_deactivated_event and not self._exec_loop_deactivated_event.is_set():
             self._exec_loop_deactivated_event.set()
 
+        item_running = self._plan_queue.is_item_running()
         # The run list is expected to contain only the runs of the currently running plan.
-        run_list = self._re_run_list if self._plan_queue.is_item_running() else []
+        run_list = self._re_run_list if item_running else []
         run_uids = [_["uid"] for _ in run_list]
         scan_ids = [_["scan_id"] for _ in run_list]
 
         self._re_pause_pending = False
 
         try:
-            # The plan that is pushed back to the queue may have caused the crash: do not restart
-            #   it automatically when the environment is opened.
-            await self._autostart_disable()
+            if item_running:
+                # The plan that is pushed back to the queue may have caused the crash: do not restart
+                #   it automatically when the environment is opened.
+                await self._autostart_disable()
             await self._queue_stop_deactivate()
             # Collect the process. The worker is already dead, so failure to join is not critical.
             await self._watchdog_join_re_worker(timeout_join=0.5)

@@ -805,6 +805,11 @@ Execution     The request initiates the sequence of destroying the environment.
               the operation completes and 'worker_environment_exists' is set False if environment
               was destroyed successfully.
 
+              If a plan was running, it is added to history with the message 'RE Worker environment
+              was destroyed' and the UIDs of the started runs and pushed back to the queue, and
+              queue autostart is disabled. If no plan was running, the autostart mode is not changed.
+              The pending request to stop the queue (see :ref:`method_queue_stop` API) is cancelled.
+
               The request is not needed if the worker process terminated unexpectedly (e.g. was
               killed by the OS): RE Manager detects the terminated process, sets
               'worker_environment_exists' False and switches to 'idle' state automatically.
@@ -1582,8 +1587,8 @@ Description   Enable/disable autostart mode. In autostart mode, the queue execut
               - running plan failed, unless the *'ignore_failures'* queue mode is enabled (see
                 :ref:`method_queue_mode_set` API);
 
-              - the worker process terminated unexpectedly (e.g. was killed by the OS) while a plan
-                was running.
+              - the worker process terminated unexpectedly (e.g. was killed by the OS) or the environment
+                was destroyed (see :ref:`method_environment_destroy` API) while a plan was running.
 
               The autostart mode may be enabled/disabled at any time. If the queue contains items,
               but queue can not be started immediately, e.g. due to environment being closed,

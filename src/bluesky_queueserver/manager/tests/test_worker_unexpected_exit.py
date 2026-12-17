@@ -296,6 +296,68 @@ threading.Timer(1, _lock_and_kill).start()
     assert marker in output
 
 
+@pytest.mark.parametrize("plan_running", [True, False])
+def test_environment_destroy_cleanup(re_manager, plan_running):  # noqa: F811
+    """
+    The environment is destroyed with the same cleanup as after unexpected termination of
+    the worker process. If a plan is running, it is added to history with the list of started runs
+    and pushed back into the queue, and autostart is disabled. Otherwise autostart remains enabled.
+    The pending request to stop the queue is cleared in both cases.
+    """
+    _open_environment()
+
+    if plan_running:
+        resp, _ = zmq_request("queue_item_add", {"item": _plan_long, "user": _user, "user_group": _user_group})
+        assert resp["success"] is True, f"resp={resp}"
+
+    resp, _ = zmq_request("queue_autostart", params={"enable": True})
+    assert resp["success"] is True, f"resp={resp}"
+
+    if plan_running:
+
+        def condition_plan_running(msg):
+            return msg["running_item_uid"] is not None and msg["re_state"] == "running"
+
+        assert wait_for_condition(time=10, condition=condition_plan_running)
+        ttime.sleep(2)  # Wait for the run to be started and the run list downloaded by the manager
+
+        resp, _ = zmq_request("queue_stop")
+        assert resp["success"] is True, f"resp={resp}"
+        status = get_manager_status()
+        assert status["queue_stop_pending"] is True
+
+    resp, _ = zmq_request("environment_destroy")
+    assert resp["success"] is True, f"resp={resp}"
+    assert wait_for_condition(time=timeout_detect, condition=condition_environment_closed)
+
+    status = get_manager_status()
+    assert status["manager_state"] == "idle"
+    assert status["running_item_uid"] is None
+    assert status["queue_stop_pending"] is False
+    assert status["pause_pending"] is False
+    assert status["queue_autostart_enabled"] is (not plan_running)
+    assert status["items_in_queue"] == (1 if plan_running else 0)
+    assert status["items_in_history"] == (1 if plan_running else 0)
+
+    if plan_running:
+        resp, _ = zmq_request("history_get")
+        assert resp["success"] is True
+        result = resp["items"][0]["result"]
+        assert result["exit_status"] == "failed"
+        assert result["msg"] == "RE Worker environment was destroyed"
+        assert len(result["run_uids"]) == 1
+        assert len(result["scan_ids"]) == 1
+
+    resp, _ = zmq_request("re_runs")
+    assert resp["success"] is True, f"resp={resp}"
+    assert resp["run_list"] == []
+
+    resp, _ = zmq_request("queue_autostart", params={"enable": False})
+    assert resp["success"] is True, f"resp={resp}"
+
+    _check_environment_reopens()
+
+
 @pytest.mark.parametrize(
     "response, expected, expected_exitcode",
     [
@@ -501,14 +563,17 @@ def test_kill_re_worker_task_exception(fast_sleep):
     assert manager.env_lost_params["clear_running_tasks"] is False
 
 
-def test_kill_re_worker_task_clears_pause_pending(fast_sleep):
+@pytest.mark.parametrize("plan_running", [True, False])
+def test_kill_re_worker_task_cleanup(fast_sleep, plan_running):
     """
-    ``_kill_re_worker_task``: destroying the environment clears the pending pause request
-    (``pause_pending`` status flag), the same as unexpected termination of the worker process.
+    ``_kill_re_worker_task``: destroying the environment performs the same cleanup as unexpected
+    termination of the worker process: the pending pause request (``pause_pending``) and the pending
+    request to stop the queue are cleared, the running plan is added to history with the list of
+    started runs, the run list is cleared and autostart is disabled only if a plan was running.
     """
     from bluesky_queueserver.manager.manager import MState
 
-    manager = _create_manager_stub(env_open=True)
+    manager = _create_manager_stub(env_open=plan_running)
 
     async def _watchdog_kill_re_worker():
         return True
@@ -520,7 +585,60 @@ def test_kill_re_worker_task_clears_pause_pending(fast_sleep):
     assert manager._manager_state == MState.IDLE
     assert manager._environment_exists is False
     assert manager._re_pause_pending is False
-    assert manager._plan_queue.item_stopped_params["err_msg"] == "RE Worker environment was destroyed"
+    assert manager.n_autostart_disable == (1 if plan_running else 0)
+    assert manager.n_queue_stop_deactivate == 1
+    assert manager._task_results.cleared is True
+    assert manager._re_run_list == []
+
+    params = manager._plan_queue.item_stopped_params
+    assert params["err_msg"] == "RE Worker environment was destroyed"
+    assert params["run_uids"] == (["run-uid-1"] if plan_running else [])
+    assert params["scan_ids"] == ([1] if plan_running else [])
+    assert manager.status_updates[-1] == (MState.IDLE, False)
+
+
+def test_worker_environment_lost_state_during_cleanup():
+    """
+    ``_worker_environment_lost``: the cleanup steps are executed in 'destroying_environment' state,
+    so that RE Manager does not accept requests (e.g. to open a new environment) before the cleanup
+    is completed. The environment is already reported as closed.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=True)
+    manager._manager_state = MState.DESTROYING_ENVIRONMENT
+    observed_states = []
+
+    async def _queue_stop_deactivate():
+        observed_states.append((manager._manager_state, manager._environment_exists))
+        return True, ""
+
+    manager._queue_stop_deactivate = _queue_stop_deactivate
+    asyncio.run(manager._worker_environment_lost(item_err_msg="error", clear_running_tasks=True))
+
+    assert observed_states == [(MState.DESTROYING_ENVIRONMENT, False)]
+    assert manager._manager_state == MState.IDLE
+
+
+def test_worker_environment_lost_multiple_failures():
+    """
+    ``_worker_environment_lost``: if several cleanup steps fail, all steps are still attempted and
+    the exception raised by the first failed step is re-raised.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_manager_stub(env_open=True, failing_step="autostart")
+
+    async def _queue_stop_deactivate():
+        raise ValueError("Second failure")
+
+    manager._queue_stop_deactivate = _queue_stop_deactivate
+    with pytest.raises(RuntimeError, match="autostart"):
+        asyncio.run(manager._worker_environment_lost(item_err_msg="error", clear_running_tasks=True))
+
+    assert manager._task_results.cleared is True
+    assert manager._plan_queue.item_stopped_params is not None
+    assert manager._manager_state == MState.IDLE
 
 
 def _create_manager_stub(*, env_open, failing_step=None):
@@ -583,6 +701,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
             self.status_updates = []
             self.n_watchdog_requests = 0
             self.n_autostart_disable = 0
+            self.n_queue_stop_deactivate = 0
 
         def _status_update(self):
             self.status_updates.append((self._manager_state, self._environment_exists))
@@ -592,6 +711,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
             return True
 
         async def _queue_stop_deactivate(self):
+            self.n_queue_stop_deactivate += 1
             maybe_fail("queue_stop")
             return True, ""
 

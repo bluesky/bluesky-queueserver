@@ -33,6 +33,11 @@ Changed
   value. Previously an empty value of ``QSERVER_USE_IPYTHON_KERNEL`` was interpreted as ``OFF``
   and an unsupported value was ignored.
 
+- Queue autostart is disabled if the environment is destroyed (``environment_destroy`` API) while
+  a plan is running, the same as if the RE Worker process terminates unexpectedly. The plan that
+  is pushed back to the queue is not restarted automatically when the environment is opened again.
+  The autostart mode is not changed if no plan was running.
+
 Deprecated
 ----------
 
@@ -66,8 +71,12 @@ Fixed
   or the RE Worker process terminates unexpectedly. Previously the runs of the interrupted
   plan were reported until the next plan was started.
 
-- The ``pause_pending`` status flag is cleared when the environment is destroyed. Previously
-  the flag remained set until the environment was opened again.
+- The ``pause_pending`` and ``queue_stop_pending`` status flags are cleared when the environment
+  is destroyed. Previously ``pause_pending`` remained set until the environment was opened again
+  and ``queue_stop_pending`` remained set until the queue was started again.
+
+- The plan interrupted by destroying the environment is now added to history with the UIDs and
+  scan IDs of the started runs. Previously the lists were empty.
 
 - RE Manager could switch to ``idle`` state while a new environment was being opened, stop
   monitoring the new worker and accept another request to open the environment. This happened

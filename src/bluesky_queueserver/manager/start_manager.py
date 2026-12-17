@@ -194,6 +194,13 @@ class WatchdogProcess:
         Checks if RE Worker process is in running state. It doesn't mean that it is responsive.
         Also returns the exit code of the process (``None`` if the process is alive or
         the exit code is not available).
+
+        Note: if the process is started using 'forkserver' method (default for Python 3.14
+        on Linux), the result depends on the forkserver process. In the unlikely event that
+        the forkserver process is killed, a running worker is reported as not alive with
+        exit code 255 and can no longer be killed by Watchdog. There is no 'nice' way to
+        handle this case: the state of the process could be verified only using PID, which
+        may be reused by another process. The 'fork' and 'spawn' methods are not affected.
         """
         is_alive = False
         if hasattr(self._re_worker, "is_alive"):

@@ -2027,6 +2027,9 @@ class RunEngineManager(Process):
         ``worker_alive`` is ``True`` or ``False`` if Watchdog responded and ``None`` if
         the request timed out (state unknown). ``exitcode`` is the exit code of the worker
         process or ``None`` if the process is alive or the exit code is unknown.
+
+        See the note in ``WatchdogProcess._is_worker_alive_handler`` on a rare case when
+        a running process is reported as not alive.
         """
         try:
             response = await self._comm_to_watchdog.send_msg("is_worker_alive")

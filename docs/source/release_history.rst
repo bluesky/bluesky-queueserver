@@ -82,7 +82,8 @@ Fixed
   monitoring the new worker and accept another request to open the environment. This happened
   if the environment was destroyed and opened again while the request to start a plan was
   waiting for the response from the unresponsive worker. The pending request no longer changes
-  the state of RE Manager or the running item if the environment was lost.
+  the state of RE Manager or the running item if the environment was lost, including the case
+  when the new environment is already open and a plan is running in it.
 
 - Console output, logs and status messages could stop being printed and published, and RE Manager
   could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed

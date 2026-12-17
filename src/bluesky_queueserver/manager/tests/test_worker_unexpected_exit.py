@@ -589,6 +589,7 @@ def test_kill_re_worker_task_cleanup(fast_sleep, plan_running):
     assert manager.n_queue_stop_deactivate == 1
     assert manager._task_results.cleared is True
     assert manager._re_run_list == []
+    assert manager._environment_generation == 1
 
     params = manager._plan_queue.item_stopped_params
     assert params["err_msg"] == "RE Worker environment was destroyed"
@@ -692,6 +693,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
                 self._running_task_uid = None
 
             self._re_run_list_uid = "run-list-uid-1"
+            self._environment_generation = 0
             self._re_pause_pending = True
             self._fut_manager_task_completed = None
             self._exec_loop_deactivated_event = None
@@ -796,6 +798,7 @@ def test_handle_worker_unexpected_exit_autostart_and_run_list(env_open):
     assert manager.n_autostart_disable == (1 if env_open else 0)
     assert manager._re_run_list == []
     assert (manager._re_run_list_uid != "run-list-uid-1") is env_open
+    assert manager._environment_generation == 1
 
 
 def test_periodic_worker_state_request_handler_error(fast_sleep):
@@ -853,6 +856,7 @@ def _create_set_state_stub(*, env_lost_before_wait=False):
             self._running_task_uid = "task-uid-1"
             self._fut_manager_task_completed = None
             self._exec_loop_deactivated_event = asyncio.Event()
+            self._environment_generation = 0
             self.waiting = asyncio.Event()  # Set when the manager is waiting for the event
             self.n_queue_stop_deactivate = 0
             self.n_autostart_disable = 0
@@ -922,6 +926,42 @@ def test_set_manager_state_env_lost_while_waiting(state_on_wakeup, env_exists_on
     manager = asyncio.run(run_test())
 
     assert manager._manager_state == MState(state_on_wakeup)
+    assert manager.n_queue_stop_deactivate == 0
+    assert manager.n_autostart_disable == 0
+    assert manager.n_coro == 1
+
+
+def test_set_manager_state_env_reopened_while_waiting():
+    """
+    ``_set_manager_state`` (IPython kernel mode): the environment is destroyed and fully opened
+    again and a plan is started in the new environment while the task is waiting for the execution
+    loop to stop. The task must not change the state of RE Manager, the pending pause request or
+    the autostart mode of the new environment. ``coro`` is still executed.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub()
+        task = asyncio.create_task(
+            manager._set_manager_state(MState.IDLE, coro=manager.coro, autostart_disable=True)
+        )
+        await asyncio.wait_for(manager.waiting.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not task.done()
+
+        # The environment is replaced: the state looks the same as before the environment was lost.
+        manager._environment_generation += 1
+        manager._environment_exists = True
+        manager._manager_state = MState.EXECUTING_QUEUE
+        manager._exec_loop_deactivated_event.set()
+        await asyncio.wait_for(task, timeout=5)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager._manager_state == MState.EXECUTING_QUEUE
+    assert manager._re_pause_pending is True
+    assert manager._running_task_uid == "task-uid-1"
     assert manager.n_queue_stop_deactivate == 0
     assert manager.n_autostart_disable == 0
     assert manager.n_coro == 1
@@ -1087,6 +1127,7 @@ def _create_start_plan_stub(*, pending_request):
         def __init__(self):
             self._manager_state = MState.STARTING_QUEUE
             self._environment_exists = True
+            self._environment_generation = 0
             self._re_pause_pending = False
             self._plan_queue = _PlanQueue()
             self.request_sent = asyncio.Event()
@@ -1159,6 +1200,43 @@ def test_start_plan_task_env_reopened(pending_request, response_value):
     assert manager._plan_queue.item_stopped_params is None
     # The item is not started if the environment was lost while resetting the worker
     assert manager._plan_queue.item_running is False
+
+
+# fmt: off
+@pytest.mark.parametrize("pending_request", ["reset_worker", "run_plan"])
+@pytest.mark.parametrize("response_value", [
+    (None, "Timeout occurred while processing the request"),
+    (True, ""),
+])
+# fmt: on
+def test_start_plan_task_env_reopened_and_running(pending_request, response_value):
+    """
+    ``_start_plan_task``: the environment is destroyed and fully opened again and a plan is
+    started in the new environment while the request to the old worker is pending. The task
+    must not change the state of RE Manager or the item running in the new environment.
+    The environment exists and RE Manager is not in 'destroying_environment' state, so
+    the replacement of the environment is detected only by the change of environment generation.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_start_plan_stub(pending_request=pending_request)
+    manager.response_value = response_value
+
+    def reopen_env_and_start_plan():
+        # The environment was destroyed (the generation is incremented by '_worker_environment_lost'),
+        #   the new environment is opened and a plan is running in the new environment.
+        manager._environment_generation += 1
+        manager._environment_exists = True
+        manager._manager_state = MState.EXECUTING_QUEUE
+        manager._plan_queue.item_running = True
+
+    success, err_msg = asyncio.run(_run_start_plan_task(manager, reopen_env_and_start_plan))
+
+    assert success is False
+    assert "the environment was lost" in err_msg
+    assert manager._manager_state == MState.EXECUTING_QUEUE
+    assert manager._plan_queue.item_running is True
+    assert manager._plan_queue.item_stopped_params is None
 
 
 @pytest.mark.parametrize("pending_request", ["reset_worker", "run_plan"])
@@ -1260,3 +1338,44 @@ def test_stop_re_worker_task_exit_confirmation(confirmed):
     assert manager._manager_state == MState.IDLE
     assert manager._environment_exists is False
     assert manager._task_results.cleared is True
+
+
+# fmt: off
+@pytest.mark.parametrize("env_exists, confirmed, generation", [
+    (True, True, 1),
+    (True, False, 1),
+    (False, True, 0),
+])
+# fmt: on
+def test_confirm_re_worker_exit_environment_generation(env_exists, confirmed, generation):
+    """
+    ``_confirm_re_worker_exit``: the environment generation is incremented when the existing
+    environment is closed, even if the worker did not confirm the exit. The generation is not
+    changed if the environment does not exist.
+    """
+
+    class _Manager:
+        _confirm_re_worker_exit = RunEngineManager._confirm_re_worker_exit
+
+        def __init__(self):
+            self._environment_exists = env_exists
+            self._environment_generation = 0
+            self._worker_state_info = {"re_state": "idle"}
+
+        def _status_update(self):
+            pass
+
+        async def _worker_command_confirm_exit(self):
+            if confirmed:
+                return True, ""
+            return None, "Timeout occurred while processing the request"
+
+        async def _watchdog_join_re_worker(self, timeout_join=0.5):
+            return True
+
+    manager = _Manager()
+    success, _ = asyncio.run(manager._confirm_re_worker_exit())
+
+    assert success is (env_exists and confirmed)
+    assert manager._environment_exists is False
+    assert manager._environment_generation == generation

@@ -262,6 +262,9 @@ class RunEngineManager(Process):
 
         self._manager_stopping = False  # Set True to exit manager (by _manager_stop_handler)
         self._environment_exists = False  # True if RE Worker environment exists
+        # Incremented each time the environment is closed, destroyed or lost. Allows pending tasks
+        #   to detect that the environment was replaced while they were waiting for the worker.
+        self._environment_generation = 0
         self._manager_state = MState.INITIALIZING
         self.__queue_stop_pending = False  # Queue is in the process of being stopped
         self._re_pause_pending = False  # True when worker process has accepted our pause request but
@@ -777,6 +780,7 @@ class RunEngineManager(Process):
         scan_ids = [_["scan_id"] for _ in run_list]
 
         self._environment_exists = False
+        self._environment_generation += 1
         self._worker_state_info = None
         self._running_task_uid = None
         self._re_pause_pending = False
@@ -855,6 +859,7 @@ class RunEngineManager(Process):
 
             # Environment is not in valid state anyway. So assume it does not exist.
             self._environment_exists = False
+            self._environment_generation += 1
             self._worker_state_info = None
 
             if success:
@@ -1029,14 +1034,26 @@ class RunEngineManager(Process):
 
         self._status_update()
 
-    def _is_environment_lost(self):
+    def _is_environment_lost(self, generation):
         """
-        Returns ``True`` if the environment is being destroyed or does not exist. Used by pending
-        tasks that communicate with the worker: if the environment was destroyed or the worker
-        terminated while the task was waiting, the state of RE Manager is managed by the code
-        that handles the loss of the environment and must not be changed by the task.
+        Returns ``True`` if the environment is being destroyed or does not exist or if it was
+        replaced by a new environment. Used by pending tasks that communicate with the worker:
+        if the environment was destroyed or the worker terminated while the task was waiting,
+        the state of RE Manager is managed by the code that handles the loss of the environment
+        and must not be changed by the task. If a new environment is already opened, the state
+        belongs to the new environment.
+
+        Parameters
+        ----------
+        generation : int
+            The value of ``self._environment_generation`` saved by the task before communicating
+            with the worker.
         """
-        return (self._manager_state == MState.DESTROYING_ENVIRONMENT) or not self._environment_exists
+        return (
+            (self._manager_state == MState.DESTROYING_ENVIRONMENT)
+            or not self._environment_exists
+            or (generation != self._environment_generation)
+        )
 
     async def _set_manager_state(self, state, *, coro=None, autostart_disable=False):
         """
@@ -1049,15 +1066,17 @@ class RunEngineManager(Process):
                 f"Attempting to set invalid state: {state!r}. Only 'idle' or 'paused' states are allowed."
             )
 
+        env_generation = self._environment_generation
+
         if self._use_ipython_kernel:
             await self._worker_command_exec_loop_stop()
             await self._worker_request_state()
 
-            if not self._is_environment_lost():
+            if not self._is_environment_lost(env_generation):
                 self._exec_loop_deactivated_event.clear()
                 await self._exec_loop_deactivated_event.wait()
 
-        if not self._is_environment_lost():
+        if not self._is_environment_lost(env_generation):
             self._manager_state = state
             self._re_pause_pending = False  # MState.EXECUTING_QUEUE
             self._running_task_uid = None  # MState.EXECUTING_TASK
@@ -1246,6 +1265,7 @@ class RunEngineManager(Process):
 
         ``single_item`` is an item, which is immediately executed (bypassing the queue).
         """
+        env_generation = self._environment_generation
 
         start_next_plan = False
         immediate_execution = bool(single_item)
@@ -1294,7 +1314,7 @@ class RunEngineManager(Process):
                 #   the response, the state of RE Manager is managed by the code that handles
                 #   the loss of the environment and must not be changed here, since the environment
                 #   may already be opened again. The item is not started.
-                if self._is_environment_lost():
+                if self._is_environment_lost(env_generation):
                     err_msg = f"Failed to reset RE Worker: the environment was lost. {err_msg}".strip()
                     logger.error(err_msg)
                     return False, err_msg
@@ -1330,7 +1350,7 @@ class RunEngineManager(Process):
                 logger.info("Starting the plan:\n%s.", ppfl(plan_info))
 
                 success, err_msg = await self._worker_command_run_plan(plan_info)
-                if self._is_environment_lost():
+                if self._is_environment_lost(env_generation):
                     # The environment was destroyed or the worker terminated while waiting for
                     #   the response. The running item and the state of RE Manager are managed by
                     #   the code that handles the loss of the environment.

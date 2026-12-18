@@ -824,7 +824,7 @@ Execution     The request initiates the sequence of destroying the environment.
               If the environment is shut down by a client connected directly to IPython kernel
               (e.g. 'quit' command), RE Manager switches to 'closing_environment' state, waits
               until the worker process executes 'atexit' handlers and exits and then switches to
-              'idle' state. The running or paused plan is added to history with the message
+              'idle' state. The paused plan is added to history with the message
               'RE Worker environment was closed unexpectedly' and pushed back to the queue,
               and queue autostart is disabled. The request to destroy the environment is accepted
               while RE Manager is in 'closing_environment' state and may be used if the worker
@@ -1602,7 +1602,7 @@ Description   Enable/disable autostart mode. In autostart mode, the queue execut
                 was destroyed (see :ref:`method_environment_destroy` API) while a plan was running;
 
               - the environment was shut down by a client connected directly to IPython kernel
-                (e.g. 'quit' command) while a plan was running or paused.
+                (e.g. 'quit' command) while a plan was paused.
 
               The autostart mode may be enabled/disabled at any time. If the queue contains items,
               but queue can not be started immediately, e.g. due to environment being closed,

@@ -90,7 +90,7 @@ Fixed
   command sent from Jupyter Console while a plan was paused). The requests to continue the plan
   and to open, close or destroy the environment were rejected and RE Manager had to be restarted.
   Now RE Manager switches to ``closing_environment`` state and then to ``idle`` state once
-  the worker process exits. The running plan is added to history with
+  the worker process exits. The paused plan is added to history with
   ``exit_status='failed'``, the message ``'RE Worker environment was closed unexpectedly'``
   and the UIDs of the started runs and pushed back to the front of the queue, and queue autostart
   is disabled. If the plan was completed by the client before the environment was shut down,

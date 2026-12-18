@@ -443,6 +443,7 @@ def test_kill_re_worker_task_confirmation(fast_sleep, responses, success):
     responses = list(responses)
 
     class _Manager:
+        _kill_re_worker_and_wait = RunEngineManager._kill_re_worker_and_wait
         _manager_state = None
         env_lost_params = None
 
@@ -545,6 +546,7 @@ def test_kill_re_worker_task_exception(fast_sleep):
     """
 
     class _Manager:
+        _kill_re_worker_and_wait = RunEngineManager._kill_re_worker_and_wait
         _manager_state = None
         env_lost_params = None
 
@@ -677,6 +679,7 @@ def _create_manager_stub(*, env_open, failing_step=None):
 
     class _Manager:
         _handle_worker_unexpected_exit = RunEngineManager._handle_worker_unexpected_exit
+        _kill_re_worker_and_wait = RunEngineManager._kill_re_worker_and_wait
         _handle_worker_unexpected_shutdown = RunEngineManager._handle_worker_unexpected_shutdown
         _worker_environment_lost = RunEngineManager._worker_environment_lost
         _worker_environment_lost_start = RunEngineManager._worker_environment_lost_start
@@ -1918,6 +1921,7 @@ def _create_shutdown_stub(*, state, item_running, report_available=False, failin
     class _Manager:
         _handle_worker_unexpected_shutdown = RunEngineManager._handle_worker_unexpected_shutdown
         _worker_unexpected_shutdown_task = RunEngineManager._worker_unexpected_shutdown_task
+        _kill_re_worker_and_wait = RunEngineManager._kill_re_worker_and_wait
         _worker_environment_lost = RunEngineManager._worker_environment_lost
         _worker_environment_lost_start = RunEngineManager._worker_environment_lost_start
 

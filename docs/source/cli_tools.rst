@@ -955,7 +955,8 @@ RE Manager must be started with enabled ``--use-ipython-kernel`` option (using C
 parameter, config file parameter or the environment variable). The console can not
 be started if the worker environment is closed and the kernel is not running.
 Use ``Ctrl-D`` to exit the console. Typing ``quit`` or ``exit`` in the console will
-close the worker environment.
+close the worker environment. If a plan is paused, the plan is added to
+history as failed and pushed back to the queue, and queue autostart is disabled.
 
 .. code-block::
 

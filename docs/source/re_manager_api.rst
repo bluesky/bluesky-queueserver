@@ -820,6 +820,15 @@ Execution     The request initiates the sequence of destroying the environment.
               (e.g. 'RE Worker process terminated unexpectedly (exit code -9, SIGKILL)') and
               pushed back to the queue, and queue autostart is disabled. If no plan was running,
               the autostart mode is not changed.
+
+              If the environment is shut down by a client connected directly to IPython kernel
+              (e.g. 'quit' command), RE Manager switches to 'closing_environment' state, waits
+              until the worker process executes 'atexit' handlers and exits and then switches to
+              'idle' state. The running or paused plan is added to history with the message
+              'RE Worker environment was closed unexpectedly' and pushed back to the queue,
+              and queue autostart is disabled. The request to destroy the environment is accepted
+              while RE Manager is in 'closing_environment' state and may be used if the worker
+              process does not exit.
 ============  =========================================================================================
 
 

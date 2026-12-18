@@ -1392,7 +1392,8 @@ the console is completed and the kernel is ``idle``.
 .. note::
 
   Use ``Ctrl-D`` to exit Jupyter Console: typing ``quit`` or ``exit`` will close the kernel
-  and, respectively, the worker environment.
+  and, respectively, the worker environment. If a plan is paused, the plan is added
+  to history as failed and pushed back to the queue, and queue autostart is disabled.
 
 Close the environment::
 

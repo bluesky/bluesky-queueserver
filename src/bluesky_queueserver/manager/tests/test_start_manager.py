@@ -1,5 +1,6 @@
 import json
 import logging
+import queue
 import threading
 import time as ttime
 
@@ -39,6 +40,7 @@ class ReManagerEmulation(threading.Thread):
         self._config_dict = config or {}
         self._log_level = log_level
         self._number_of_restarts = number_of_restarts
+        self._msg_queue = msg_queue
 
     def _heartbeat(self):
         hb_period, dt = 0.5, 0.01
@@ -128,6 +130,7 @@ class ReWorkerEmulation(threading.Thread):
         self._exit = False
         self.n_loops = 0
         self._log_level = log_level
+        self._msg_queue = msg_queue
 
     def exit(self):
         self._exit = True
@@ -376,3 +379,168 @@ def test_WatchdogProcess_7():
 
     wp._re_manager.exit(restart=False)
     wp_th.join(0.1)
+
+
+def _get_msgs(msg_queue, n_msgs, timeout=5):
+    return [msg_queue.get(timeout=timeout) for _ in range(n_msgs)]
+
+
+def test_WatchdogProcess_8():
+    """
+    Output of RE Manager and RE Worker is collected in separate queues (a new queue for each
+    process) and relayed to the main message queue. The relays are finished when the processes
+    exit or are killed.
+    """
+    msg_queue = queue.Queue()
+    wp = WatchdogProcess(
+        cls_run_engine_manager=ReManagerEmulation,
+        cls_run_engine_worker=ReWorkerEmulation,
+        msg_queue=msg_queue,
+    )
+    wp_th = threading.Thread(target=wp.run)
+    wp_th.start()
+    ttime.sleep(0.1)
+
+    # Output of RE Manager
+    manager_msg_queue = wp._re_manager._msg_queue
+    assert manager_msg_queue is not msg_queue
+    manager_msg_queue.put({"msg": "manager-1"})
+    assert _get_msgs(msg_queue, 1) == [{"msg": "manager-1"}]
+
+    # Output of RE Worker (the first worker)
+    response = wp._re_manager.send_msg_to_watchdog("start_re_worker", params={"user_group_permissions": {}})
+    assert response["success"] is True
+    worker_msg_queue_1 = wp._re_worker._msg_queue
+    worker_msg_relay_1 = wp._worker_msg_relay
+    assert worker_msg_queue_1 not in (msg_queue, manager_msg_queue)
+    worker_msg_queue_1.put({"msg": "worker-1"})
+    assert _get_msgs(msg_queue, 1) == [{"msg": "worker-1"}]
+
+    # Kill the worker: the relay is finished after the remaining messages are copied
+    worker_msg_queue_1.put({"msg": "worker-1-last"})
+    ttime.sleep(0.2)
+    response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+    assert response["success"] is True
+    assert wp._worker_msg_relay is None
+    worker_msg_relay_1.join(timeout=5)
+    assert not worker_msg_relay_1.is_alive()
+    assert _get_msgs(msg_queue, 1) == [{"msg": "worker-1-last"}]
+
+    # The second worker uses a new queue
+    response = wp._re_manager.send_msg_to_watchdog("start_re_worker", params={"user_group_permissions": {}})
+    assert response["success"] is True
+    worker_msg_queue_2 = wp._re_worker._msg_queue
+    worker_msg_relay_2 = wp._worker_msg_relay
+    assert worker_msg_queue_2 is not worker_msg_queue_1
+    worker_msg_queue_2.put({"msg": "worker-2"})
+    assert _get_msgs(msg_queue, 1) == [{"msg": "worker-2"}]
+
+    # The worker exits unexpectedly: the relay is finished when the manager checks if the worker is alive
+    wp._re_worker.exit()
+    wp._re_worker.join()
+    response = wp._re_manager.send_msg_to_watchdog("is_worker_alive")
+    assert response["worker_alive"] is False
+    # The emulated worker (thread) has no exit code
+    assert "exitcode" in response
+    assert response["exitcode"] is None
+    worker_msg_relay_2.join(timeout=5)
+    assert not worker_msg_relay_2.is_alive()
+
+    # Restart RE Manager: the new manager uses a new queue
+    response = wp._re_manager.send_msg_to_watchdog("watchdog_enable")
+    assert response["success"] is True
+    manager_msg_relay_1 = wp._manager_msg_relay
+    wp._re_manager.stop_heartbeat()
+    ttime.sleep(wp._heartbeat_timeout + 1.5)
+    assert wp._re_manager_n_restarts == 2
+    manager_msg_relay_1.join(timeout=5)
+    assert not manager_msg_relay_1.is_alive()
+    assert wp._re_manager._msg_queue is not manager_msg_queue
+    wp._re_manager._msg_queue.put({"msg": "manager-2"})
+    assert _get_msgs(msg_queue, 1) == [{"msg": "manager-2"}]
+
+    # Stop RE Manager: all relays are finished
+    manager_msg_relay_2 = wp._manager_msg_relay
+    wp._re_manager.exit(restart=False)
+    wp_th.join(5)
+    assert not wp_th.is_alive()
+    assert not manager_msg_relay_2.is_alive()
+    assert wp._manager_msg_relay is None
+    assert wp._worker_msg_relay is None
+
+
+def test_WatchdogProcess_9():
+    """
+    No queues or relays are created if the main message queue is not provided.
+    """
+    wp = WatchdogProcess(cls_run_engine_manager=ReManagerEmulation, cls_run_engine_worker=ReWorkerEmulation)
+    wp_th = threading.Thread(target=wp.run)
+    wp_th.start()
+    ttime.sleep(0.1)
+
+    response = wp._re_manager.send_msg_to_watchdog("start_re_worker", params={"user_group_permissions": {}})
+    assert response["success"] is True
+    assert wp._re_manager._msg_queue is None
+    assert wp._re_worker._msg_queue is None
+    assert wp._manager_msg_relay is None
+    assert wp._worker_msg_relay is None
+
+    response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+    assert response["success"] is True
+
+    wp._re_manager.exit(restart=False)
+    wp_th.join(5)
+    assert not wp_th.is_alive()
+
+
+def test_WatchdogProcess_10():
+    """
+    The previous worker process is killed if it is still running when the new worker is started.
+    The worker processes use the same pipe for communication with RE Manager, so two processes
+    must never run at the same time. RE Manager is expected to request to start the worker only if
+    the previous worker exited. The test verifies that Watchdog kills the remaining process if
+    the request is sent while the process is running (e.g. RE Manager failed to join the process
+    after closing the environment).
+    """
+    wp = WatchdogProcess(cls_run_engine_manager=ReManagerEmulation, cls_run_engine_worker=ReWorkerEmulation)
+    wp_th = threading.Thread(target=wp.run)
+    wp_th.start()
+    ttime.sleep(0.1)
+
+    workers = []
+
+    def start_worker():
+        params = {"user_group_permissions": {}}
+        response = wp._re_manager.send_msg_to_watchdog("start_re_worker", params=params)
+        assert response["success"] is True
+        workers.append(wp._re_worker)
+        return wp._re_worker
+
+    try:
+        worker_1 = start_worker()
+        assert worker_1.is_alive()
+
+        worker_2 = start_worker()
+        assert worker_2 is not worker_1
+        assert not worker_1.is_alive()
+        assert worker_2.is_alive()
+
+        response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+        assert response["success"] is True
+        assert not worker_2.is_alive()
+
+        # The new worker is started if the previous worker is not running
+        worker_3 = start_worker()
+        assert worker_3.is_alive()
+
+        response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+        assert response["success"] is True
+        assert not worker_3.is_alive()
+    finally:
+        # The emulated workers are threads: a running thread prevents the test process from exiting.
+        for worker in workers:
+            worker.kill()
+        wp._re_manager.exit(restart=False)
+        wp_th.join(5)
+
+    assert not wp_th.is_alive()

@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import queue
 import sys
 import threading
 import time as ttime
@@ -31,8 +32,10 @@ class ConsoleOutputStream(io.TextIOBase):
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
-        Reference to the queue used for collecting messages.
+    msg_queue : queue.Queue or multiprocessing.Queue
+        Reference to the queue used for collecting messages. In the main process, the messages
+        are put directly in the queue read by the publishing thread (``queue.Queue``). RE Manager
+        and RE Worker processes use separate ``multiprocessing.Queue`` objects (see ``MsgQueueRelay``).
     """
 
     def __init__(self, *, msg_queue):
@@ -71,7 +74,7 @@ def setup_console_output_redirection(msg_queue):
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
+    msg_queue : queue.Queue or multiprocessing.Queue
         Queue that is used to collect console output messages.
     """
     if msg_queue:
@@ -167,6 +170,105 @@ def setup_log_streaming(*, msg_queue):
     logging.getLogger().addHandler(LogStreamHandler(msg_queue=msg_queue))
 
 
+class MsgQueueRelay:
+    """
+    Relay messages from the queue used for collecting output of a single process (e.g. RE Worker
+    or RE Manager) to the destination queue, which is read by the publishing thread. Each process
+    is expected to have a separate source queue. If the process is killed while writing to
+    the queue, the lock of ``multiprocessing.Queue`` may never be released, which blocks all other
+    processes writing to the same queue. A separate queue for each process prevents a terminated
+    process from blocking the output of other processes.
+
+    Call ``finish()`` once the process exits or is terminated. The relay thread then copies all
+    remaining messages from the source queue to the destination queue and exits. Copying of
+    the remaining messages is limited by ``drain_timeout``.
+
+    The timeout can not be enforced if the process is killed while writing a message that is
+    larger than the pipe buffer: ``get()`` of ``multiprocessing.Queue`` then blocks indefinitely
+    while reading the incomplete message. The thread is a daemon and does not prevent the main
+    process from exiting, but the thread and the pipe remain open until the main process exits.
+
+    Parameters
+    ----------
+    src_queue : multiprocessing.Queue
+        The queue used for collecting messages from the process.
+    dst_queue : queue.Queue or multiprocessing.Queue
+        The destination queue.
+    name : str
+        Name of the thread.
+    drain_timeout : float
+        Maximum time (in seconds) for copying the remaining messages after ``finish()`` is called.
+    """
+
+    def __init__(self, *, src_queue, dst_queue, name="RE Msg Queue Relay", drain_timeout=2):
+        self._src_queue = src_queue
+        self._dst_queue = dst_queue
+        self._thread_name = name
+        self._drain_timeout = drain_timeout
+        self._polling_timeout = 0.1  # in sec.
+
+        self._thread = None
+        self._finish_deadline = None  # Set when 'finish()' is called
+
+    def start(self):
+        """
+        Start the thread that relays messages.
+        """
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._relay_thread, name=self._thread_name, daemon=True)
+            self._thread.start()
+
+    def finish(self):
+        """
+        Request the thread to copy the remaining messages and exit. The function does not wait
+        for the thread to exit (use ``join()``).
+        """
+        if self._finish_deadline is None:
+            self._finish_deadline = ttime.monotonic() + self._drain_timeout
+
+    def join(self, timeout=None):
+        """
+        Wait for the thread to exit.
+        """
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def is_alive(self):
+        """
+        Returns ``True`` if the thread is running.
+        """
+        return self._thread is not None and self._thread.is_alive()
+
+    def _relay_thread(self):
+        while True:
+            try:
+                msg = self._src_queue.get(block=True, timeout=self._polling_timeout)
+                self._dst_queue.put(msg)
+            except queue.Empty:
+                # All messages are copied
+                if self._finish_deadline is not None:
+                    break
+            except (ValueError, OSError, EOFError) as ex:
+                # The queue is closed or the pipe is broken: no more messages can be read.
+                if self._finish_deadline is None:
+                    logger.error("Thread '%s': the source queue can not be read: %s", self._thread_name, ex)
+                break
+            except Exception as ex:
+                # The message can not be read (e.g. the process was killed while writing it)
+                if self._finish_deadline is not None:
+                    break
+                logger.debug("Failed to relay a message: %s", ex)
+
+            if (self._finish_deadline is not None) and (ttime.monotonic() > self._finish_deadline):
+                logger.warning("Thread '%s': timeout while copying remaining messages.", self._thread_name)
+                break
+
+        try:
+            self._src_queue.close()
+        except Exception:
+            pass
+
+
 _default_zmq_console_topic = "QS_Console"
 _default_zmq_info_topic = "QS_Info"
 
@@ -177,12 +279,13 @@ class PublishZMQStreamOutput:
     The queue is expected to be filled with messages in the format
     ``{"time": <timestamp>, "msg": <text message>}``. The object of the class
     receives the reference to the queue during initialization. The collected messages
-    are published as they are added to the queue. The messages may be collected
-    in multiple processes.
+    are published as they are added to the queue. The messages produced by other processes
+    (RE Manager and RE Worker) are collected in separate per-process queues and relayed to
+    this queue by ``MsgQueueRelay`` threads.
 
     Parameters
     ----------
-    msg_queue : multiprocessing.Queue
+    msg_queue : queue.Queue or multiprocessing.Queue
         Reference to the queue object, used for collecting of the output messages.
         The messages added to the queue will be automatically published to 0MQ socket.
     console_output_on : boolean

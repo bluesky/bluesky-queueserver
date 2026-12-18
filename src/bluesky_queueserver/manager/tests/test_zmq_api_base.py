@@ -5510,6 +5510,48 @@ def test_zmq_api_environment_destroy_03_fail(re_manager):  # noqa: F811
     assert "RE environment does not exist" in resp2["msg"]
 
 
+@pytest.mark.parametrize("destroy_while_opening", [False, True])
+def test_zmq_api_environment_destroy_04(re_manager, destroy_while_opening):  # noqa: F811
+    """
+    Test for `environment_destroy` API: the repeated request is rejected if the environment is
+    already being destroyed. (The repeated request used to be accepted. If a new environment
+    was opened after the environment was destroyed, it was reported as closed in about 10 seconds,
+    while the worker process was running.)
+    """
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True
+    if not destroy_while_opening:
+        assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    resp, _ = zmq_request("environment_destroy")
+    assert resp["success"] is True, f"resp={resp}"
+
+    for _ in range(2):
+        resp, _ = zmq_request("environment_destroy")
+        assert resp["success"] is False, f"resp={resp}"
+        assert "already in the process of destroying" in resp["msg"]
+
+    status = get_manager_status()
+    assert status["manager_state"] == "destroying_environment"
+
+    assert wait_for_condition(time=timeout_env_open, condition=condition_manager_idle)
+    status = get_manager_status()
+    assert status["worker_environment_exists"] is False
+
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True, f"resp={resp}"
+    assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    status = get_manager_status()
+    assert status["manager_state"] == "idle"
+    assert status["worker_environment_exists"] is True
+    assert status["worker_environment_state"] == "idle"
+
+    resp, _ = zmq_request("environment_close")
+    assert resp["success"] is True, f"resp={resp}"
+    assert wait_for_condition(time=5, condition=condition_environment_closed)
+
+
 # ======================================================================================
 #                           Method 're_pause'
 

@@ -2,6 +2,7 @@ import argparse
 import atexit
 import logging
 import os
+import queue
 import re
 import signal
 import sys
@@ -15,6 +16,7 @@ from .config import Settings, profile_name_to_startup_dir, save_settings_to_file
 from .logging_setup import setup_loggers
 from .manager import RunEngineManager
 from .output_streaming import (
+    MsgQueueRelay,
     PublishZMQStreamOutput,
     default_zmq_info_address_for_server,
     setup_console_output_redirection,
@@ -41,7 +43,15 @@ class WatchdogProcess:
         self._cls_run_engine_worker = cls_run_engine_worker
         self._cls_run_engine_manager = cls_run_engine_manager
 
+        # The queue for collecting console output (read by the publishing thread). The output of
+        #   RE Manager and RE Worker is collected in separate queues (one queue per process) and
+        #   relayed to this queue. If a process is killed while writing to its queue, the lock of
+        #   the queue may never be released, but the output of other processes is not affected.
         self._msg_queue = msg_queue
+        self._manager_msg_queue = None
+        self._manager_msg_relay = None
+        self._worker_msg_queue = None
+        self._worker_msg_relay = None
 
         self._re_manager = None
         self._re_worker = None
@@ -71,6 +81,40 @@ class WatchdogProcess:
         # Configuration of the RE environment (passed to RE Worker)
         self._config_worker = config_worker
         self._config_manager = config_manager
+
+    def _create_msg_relay(self, name):
+        """
+        Create the queue for collecting output of a process and start the thread that relays
+        the messages to the main message queue. Returns ``(None, None)`` if there is no main queue.
+        """
+        if self._msg_queue is None:
+            return None, None
+        msg_queue = Queue()
+        msg_relay = MsgQueueRelay(src_queue=msg_queue, dst_queue=self._msg_queue, name=name)
+        msg_relay.start()
+        return msg_queue, msg_relay
+
+    def _finish_worker_msg_relay(self):
+        """
+        Copy the remaining output of RE Worker and stop the relay thread. Call after the worker
+        process exits or is killed. Returns the relay object (or ``None``).
+        """
+        msg_relay = self._worker_msg_relay
+        if msg_relay is not None:
+            msg_relay.finish()
+            self._worker_msg_queue, self._worker_msg_relay = None, None
+        return msg_relay
+
+    def _finish_manager_msg_relay(self):
+        """
+        Copy the remaining output of RE Manager and stop the relay thread. Call after the manager
+        process exits or is killed. Returns the relay object (or ``None``).
+        """
+        msg_relay = self._manager_msg_relay
+        if msg_relay is not None:
+            msg_relay.finish()
+            self._manager_msg_queue, self._manager_msg_relay = None, None
+        return msg_relay
 
     def _create_conn_pipes(self):
         # Manager to worker
@@ -102,17 +146,28 @@ class WatchdogProcess:
         """
         logger.info("Starting RE Worker ...")
         try:
+            # The previous worker process is expected to exit before the new process is started.
+            #   All worker processes use the same pipe for communication with RE Manager, so
+            #   the process that is still running must be killed.
+            if hasattr(self._re_worker, "is_alive") and self._re_worker.is_alive():
+                logger.error("The previous RE Worker process is still running. Killing the process ...")
+                self._re_worker.kill()
+                self._re_worker.join()
+            # The relay for the previous worker process is expected to be finished.
+            self._finish_worker_msg_relay()
+            self._worker_msg_queue, self._worker_msg_relay = self._create_msg_relay("RE Worker Output Relay")
             self._re_worker = self._cls_run_engine_worker(
                 conn=self._manager_conn,
                 name="RE Worker Process",
                 config=self._config_worker,
-                msg_queue=self._msg_queue,
+                msg_queue=self._worker_msg_queue,
                 log_level=self._log_level,
                 user_group_permissions=user_group_permissions,
             )
             self._re_worker.start()
             success, err_msg = True, ""
         except Exception as ex:
+            self._finish_worker_msg_relay()
             success, err_msg = False, str(ex)
         return {"success": success, "err_msg": err_msg}
 
@@ -125,6 +180,8 @@ class WatchdogProcess:
         logger.info("Joining RE Worker ...")
         self._re_worker.join(timeout)  # Try to join with timeout
         success = not self._re_worker.is_alive()  # Return success
+        if success:
+            self._finish_worker_msg_relay()
         return {"success": success}
 
     def _kill_re_worker_handler(self):
@@ -136,16 +193,30 @@ class WatchdogProcess:
         logger.info("Killing RE Worker ...")
         self._re_worker.kill()
         self._re_worker.join()  # Not really necessary, but helps with unit testing.
+        self._finish_worker_msg_relay()
         return {"success": True}
 
     def _is_worker_alive_handler(self):
         """
         Checks if RE Worker process is in running state. It doesn't mean that it is responsive.
+        Also returns the exit code of the process (``None`` if the process is alive or
+        the exit code is not available).
+
+        Note: if the process is started using 'forkserver' method (default for Python 3.14
+        on Linux), the result depends on the forkserver process. In the unlikely event that
+        the forkserver process is killed, a running worker is reported as not alive with
+        exit code 255 and can no longer be killed by Watchdog. There is no 'nice' way to
+        handle this case: the state of the process could be verified only using PID, which
+        may be reused by another process. The 'fork' and 'spawn' methods are not affected.
         """
         is_alive = False
         if hasattr(self._re_worker, "is_alive"):
             is_alive = self._re_worker.is_alive()
-        return {"worker_alive": is_alive}
+        exitcode = None if is_alive else getattr(self._re_worker, "exitcode", None)
+        if not is_alive:
+            # The worker process may have exited unexpectedly
+            self._finish_worker_msg_relay()
+        return {"worker_alive": is_alive, "exitcode": exitcode}
 
     def _manager_stopping_handler(self):
         """
@@ -170,12 +241,15 @@ class WatchdogProcess:
         self._re_manager_n_restarts += 1
         self._watchdog_enabled = False
         self._init_watchdog_state()
+        # The relay for the previous manager process (killed on restart) is expected to be finished.
+        self._finish_manager_msg_relay()
+        self._manager_msg_queue, self._manager_msg_relay = self._create_msg_relay("RE Manager Output Relay")
         self._re_manager = self._cls_run_engine_manager(
             conn_watchdog=self._manager_to_watchdog_conn,
             conn_worker=self._worker_conn,
             config=self._config_manager,
             name="RE Manager Process",
-            msg_queue=self._msg_queue,
+            msg_queue=self._manager_msg_queue,
             log_level=self._log_level,
             number_of_restarts=self._re_manager_n_restarts,
         )
@@ -218,9 +292,18 @@ class WatchdogProcess:
             if (time_passed >= t_min) and (time_passed <= t_max) and not self._manager_is_stopping:
                 logger.error("Timeout detected by Watchdog. RE Manager malfunctioned and must be restarted")
                 self._re_manager.kill()
+                self._re_manager.join(1)
+                self._finish_manager_msg_relay()
                 self._start_re_manager()
 
         self._comm_to_manager.stop()
+
+        # Copy the remaining output of the processes
+        msg_relays = [self._finish_manager_msg_relay(), self._finish_worker_msg_relay()]
+        for msg_relay in msg_relays:
+            if msg_relay is not None:
+                msg_relay.join(timeout=3)
+
         logger.info("RE Watchdog is stopped")
 
 
@@ -751,7 +834,9 @@ def start_manager():
 
     settings = Settings(parser=parser, args=args)
 
-    msg_queue = Queue()
+    # The queue is used only by the threads of the main process. The output of RE Manager and
+    #   RE Worker processes is relayed to this queue from separate per-process queues.
+    msg_queue = queue.Queue()
     setup_console_output_redirection(msg_queue)
 
     log_level = settings.console_logging_level

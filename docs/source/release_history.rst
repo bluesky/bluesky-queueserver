@@ -95,6 +95,12 @@ Fixed
   is disabled. If the plan was completed by the client before the environment was shut down,
   the plan is added to history based on the plan report.
 
+- The repeated request to destroy the environment (``environment_destroy`` API) is rejected
+  if the environment is already being destroyed (``manager_state`` is ``destroying_environment``).
+  Previously the repeated request was accepted. If a new environment was opened after
+  the environment was destroyed, RE Manager reported the new environment as closed in about
+  10 seconds, while the worker process was still running.
+
 - Console output, logs and status messages could stop being printed and published, and RE Manager
   could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed
   while writing console output (e.g. killed by the OS, by ``environment_destroy`` API or by restart

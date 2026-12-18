@@ -722,7 +722,13 @@ class RunEngineManager(Process):
         """
         Kill the process in which RE worker is running.
         """
-        if self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT):
+        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+            # The environment is already being destroyed or the cleanup is in progress after
+            #   the environment was lost. The second task would kill the worker or change
+            #   the state of the new environment if it is opened before the task is completed.
+            accepted = False
+            err_msg = "Manager is already in the process of destroying the RE Worker environment."
+        elif self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT):
             accepted, err_msg = True, ""
             # Switch to 'destroying_environment' state before cancelling any pending operation of
             #   opening/closing the environment. The cancelled tasks exit without changing the state

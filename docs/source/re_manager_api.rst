@@ -785,7 +785,9 @@ Description   Initiate the operation of destroying of the existing (unresponsive
               environment. The operation fails if there is no existing environment.
               The request is accepted by the server if status fields **worker_environment_exists** is
               *True* or **manager_state** is *'creating_environment'*, otherwise the request is
-              rejected. The worker process is killed: 'atexit' handlers registered in the worker
+              rejected. The request is also rejected if the environment is already being destroyed
+              (**manager_state** is *'destroying_environment'*).
+              The worker process is killed: 'atexit' handlers registered in the worker
               environment are not executed and unprocessed buffered data may be lost.
 ------------  -----------------------------------------------------------------------------------------
 Parameters    **lock_key**: *str* (optional)

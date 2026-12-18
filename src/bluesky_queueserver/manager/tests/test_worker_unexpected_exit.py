@@ -1163,6 +1163,52 @@ def test_kill_re_worker_releases_set_manager_state():
     assert manager.n_queue_stop_deactivate == 0
 
 
+def test_kill_re_worker_already_destroying():
+    """
+    ``_kill_re_worker``: the request to destroy the environment is rejected if RE Manager is already
+    in 'destroying_environment' state (the environment is being destroyed or the cleanup is in progress
+    after the environment was lost). Otherwise the second task is started, which may change the state
+    of the new environment if it is opened before the task is completed: the new environment is reported
+    as closed while the worker process is running.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    async def run_test():
+        manager = _create_set_state_stub()
+        manager.n_kill_tasks = 0
+
+        async def _kill_re_worker_task():
+            manager.n_kill_tasks += 1
+            return True, ""
+
+        manager._kill_re_worker_task = _kill_re_worker_task
+
+        accepted, err_msg = await manager._kill_re_worker()
+        assert (accepted, err_msg) == (True, "")
+        assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+
+        # The environment still exists (the first task is not completed)
+        assert manager._environment_exists is True
+        manager._fut_manager_task_completed = asyncio.get_running_loop().create_future()
+        manager._exec_loop_deactivated_event.clear()
+
+        accepted, err_msg = await manager._kill_re_worker()
+        assert accepted is False
+        assert "already in the process of destroying" in err_msg
+
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager.n_kill_tasks == 1
+    assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+    # The pending operations are not cancelled by the rejected request
+    assert not manager._fut_manager_task_completed.done()
+    assert not manager._exec_loop_deactivated_event.is_set()
+
+
 def test_handle_worker_unexpected_exit_pending_set_manager_state():
     """
     ``_handle_worker_unexpected_exit`` (IPython kernel mode): the pending ``_set_manager_state``

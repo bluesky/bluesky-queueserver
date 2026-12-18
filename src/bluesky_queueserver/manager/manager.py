@@ -668,14 +668,26 @@ class RunEngineManager(Process):
         if self._manager_state not in [MState.IDLE, MState.CLOSING_ENVIRONMENT]:
             return False, f"Manager state was {self._manager_state.value}"
 
-        self._fut_manager_task_completed = self._loop.create_future()
+        fut_task_completed = self._loop.create_future()
+        self._fut_manager_task_completed = fut_task_completed
+        env_generation = self._environment_generation
 
-        # If the environment is destroyed while it is being closed, the state of the environment
-        #   and RE Manager is managed by '_kill_re_worker_task()' and must not be changed here.
+        # If the environment is destroyed or lost while it is being closed, the state of
+        #   the environment and RE Manager is managed by the code that handles the loss of
+        #   the environment and must not be changed here (a new environment may already be opened).
         err_destroyed = "Closing of the environment was interrupted: the environment is destroyed"
 
+        def env_lost():
+            # The task still manages the state if the operation of closing the environment was
+            #   not interrupted, even if the environment no longer exists (e.g. the exit of
+            #   the worker was already confirmed after unexpected shutdown of the environment).
+            closing = (self._manager_state == MState.CLOSING_ENVIRONMENT) and (
+                self._fut_manager_task_completed is fut_task_completed
+            )
+            return self._is_environment_lost(env_generation) and not closing
+
         success, err_msg = await self._worker_command_close_env()
-        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+        if env_lost():
             return False, err_destroyed
         if success:
             # Wait for RE Worker to be prepared to close
@@ -685,8 +697,8 @@ class RunEngineManager(Process):
                 self._manager_state = MState.CLOSING_ENVIRONMENT
                 self._status_update()
 
-            await self._fut_manager_task_completed  # TODO: timeout may be needed here
-            if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+            await fut_task_completed  # TODO: timeout may be needed here
+            if env_lost():
                 return False, err_destroyed
 
             success, err_msg = await self._confirm_re_worker_exit()
@@ -882,6 +894,29 @@ class RunEngineManager(Process):
     async def _is_worker_alive(self):
         return bool(await self._watchdog_is_worker_alive())
 
+    def _is_worker_expected(self):
+        """
+        Returns ``True`` if the worker process is expected to be running: the environment exists
+        or is being opened and is not being destroyed.
+        """
+        return (self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT)) and (
+            self._manager_state != MState.DESTROYING_ENVIRONMENT
+        )
+
+    async def _check_worker_unexpected_exit(self):
+        """
+        Request Watchdog to check if the worker process is alive. If Watchdog confirms that
+        the process is not alive while it is expected to be running, the state of RE Manager
+        is restored (see ``_handle_worker_unexpected_exit``). Returns ``True`` if unexpected exit
+        of the worker was detected and processed and ``False`` otherwise.
+        """
+        worker_alive, exitcode = await self._watchdog_worker_status()
+        # The state may have changed while waiting for the response from Watchdog.
+        if (worker_alive is False) and self._is_worker_expected():
+            await self._handle_worker_unexpected_exit(exitcode=exitcode)
+            return True
+        return False
+
     async def _periodic_worker_state_request(self):
         """
         Periodically update locally stored RE Worker status
@@ -894,15 +929,10 @@ class RunEngineManager(Process):
         t_error_log_period = 60
         t_error_logged = None
 
-        def worker_expected():
-            return (self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT)) and (
-                self._manager_state != MState.DESTROYING_ENVIRONMENT
-            )
-
         while True:
             await asyncio.sleep(t_period)
             try:
-                if not worker_expected():
+                if not self._is_worker_expected():
                     n_missed = 0
                     continue
 
@@ -912,10 +942,7 @@ class RunEngineManager(Process):
                     if n_missed >= n_missed_max:
                         n_missed = 0
                         try:
-                            worker_alive, exitcode = await self._watchdog_worker_status()
-                            # The state may have changed while waiting for the response from Watchdog.
-                            if (worker_alive is False) and worker_expected():
-                                await self._handle_worker_unexpected_exit(exitcode=exitcode)
+                            await self._check_worker_unexpected_exit()
                         except Exception as ex:
                             logger.exception("Failed to process unexpected exit of RE Worker: %s", ex)
                     continue
@@ -981,9 +1008,36 @@ class RunEngineManager(Process):
         """
         # TODO: `set_processed_item_as_stopped` needs more precise exit status
         #   current values are not final selection, they are just temporarily for the demo
+        item_uid = self._plan_queue.get_running_item_info().get("item_uid", None)
+
+        def item_changed():
+            # The item is not running or a different item is running (e.g. in a new environment),
+            #   if the environment was destroyed or the worker terminated while waiting for
+            #   the report and the item was already processed by the code that handles the loss
+            #   of the environment.
+            return self._plan_queue.get_running_item_info().get("item_uid", None) != item_uid
+
+        def env_destroying():
+            return self._manager_state == MState.DESTROYING_ENVIRONMENT
+
         # Read report first
         plan_report, err_msg = await self._worker_request_plan_report()
         if plan_report is None:
+            # The report may be unavailable because the worker process terminated. In this case
+            #   the running item and the state of RE Manager are managed by the code that handles
+            #   the loss of the environment. The process is checked without waiting until
+            #   the termination is detected by the periodic requests for the worker state.
+            worker_exited = False
+            if not item_changed() and not env_destroying():
+                try:
+                    worker_exited = await self._check_worker_unexpected_exit()
+                except Exception as ex:
+                    worker_exited = True  # The state of RE Manager is restored even if the handler fails
+                    logger.exception("Failed to process unexpected exit of RE Worker: %s", ex)
+            if worker_exited or item_changed() or env_destroying():
+                logger.error("Failed to download plan report: the environment was lost. %s", err_msg)
+                return
+
             # TODO: this would typically mean a bug (communciation error). Probably more
             #       complicated processing is needed
             logger.error("Failed to download plan report: %s. Stopping queue processing.", err_msg)
@@ -996,6 +1050,11 @@ class RunEngineManager(Process):
             )
             self._manager_state = MState.IDLE
             self._re_pause_pending = False
+        elif item_changed():
+            # The report is still processed if the environment is being destroyed, but the item
+            #   is not processed yet (e.g. the completed plan is recorded as completed).
+            logger.error("The plan report is discarded: the environment was lost.")
+            return
         else:
             plan_state = plan_report["plan_state"]
             success = plan_report["success"]

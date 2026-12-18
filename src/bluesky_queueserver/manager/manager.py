@@ -843,8 +843,23 @@ class RunEngineManager(Process):
         err_msg = _format_worker_exit_msg(exitcode)
         logger.error("%s. Updating the state of RE Manager ...", err_msg)
 
-        # Switching to 'destroying_environment' state stops periodic polling of the worker and
-        #   makes pending tasks that open/close the environment exit without changing the state.
+        self._worker_environment_lost_start()
+
+        try:
+            # Collect the process. The worker is already dead, so failure to join is not critical.
+            await self._watchdog_join_re_worker(timeout_join=0.5)
+        finally:
+            # The state must be restored even if the steps above fail, otherwise RE Manager
+            #   remains in 'destroying_environment' state.
+            await self._worker_environment_lost(item_err_msg=err_msg, clear_running_tasks=True)
+
+    def _worker_environment_lost_start(self):
+        """
+        Switch RE Manager to 'destroying_environment' state before processing the loss of
+        the environment (see ``_worker_environment_lost``). Switching to 'destroying_environment'
+        state stops periodic polling of the worker and makes pending tasks exit without changing
+        the state of RE Manager. The pending tasks waiting for the worker are released.
+        """
         self._manager_state = MState.DESTROYING_ENVIRONMENT
         self._status_update()
         if self._fut_manager_task_completed and not self._fut_manager_task_completed.done():
@@ -852,9 +867,52 @@ class RunEngineManager(Process):
         if self._exec_loop_deactivated_event and not self._exec_loop_deactivated_event.is_set():
             self._exec_loop_deactivated_event.set()
 
+    async def _handle_worker_unexpected_shutdown(self, *, report_available=False):
+        """
+        Restore the state of RE Manager after the worker environment was shut down without
+        request from RE Manager, e.g. by a client connected directly to IPython kernel
+        (``quit`` command). The worker is waiting for confirmation from RE Manager before exiting.
+        The function confirms the exit and performs the same cleanup as after unexpected
+        termination of the worker process. Without the cleanup, RE Manager remains in the current
+        state (e.g. 'paused') and can not be used until it is restarted.
+
+        The function must not be called if RE Manager is opening, closing or destroying
+        the environment: the state is managed by the respective tasks.
+
+        Parameters
+        ----------
+        report_available : boolean
+            The plan report is available at the worker: the report is processed before the exit
+            is confirmed, so that the plan completed before the shutdown (e.g. the paused plan
+            that was stopped by the client) is not recorded as failed.
+        """
+        err_msg = "RE Worker environment was closed unexpectedly"
+        logger.error("%s. Updating the state of RE Manager ...", err_msg)
+
+        item_running = self._plan_queue.is_item_running()
+        self._worker_environment_lost_start()
+
         try:
-            # Collect the process. The worker is already dead, so failure to join is not critical.
-            await self._watchdog_join_re_worker(timeout_join=0.5)
+            # Let the tasks that are already scheduled (e.g. loading of the results of completed
+            #   tasks) send the requests to the worker before the exit is confirmed.
+            await asyncio.sleep(0)
+
+            if report_available:
+                try:
+                    await self._process_plan_report()
+                except Exception as ex:
+                    logger.exception("Failed to process the plan report: %s", ex)
+
+            # The pending tasks that change the state of RE Manager (including the tasks created
+            #   while processing the report) are not executed in 'destroying_environment' state.
+            #   Autostart is disabled if a plan was running, the same as if the plan is still running
+            #   (see '_worker_environment_lost').
+            if item_running and not self._plan_queue.is_item_running():
+                await self._autostart_disable()
+
+            success, msg = await self._confirm_re_worker_exit()
+            if not success:
+                logger.error("Failed to confirm closing of RE Worker process: %s", msg)
         finally:
             # The state must be restored even if the steps above fail, otherwise RE Manager
             #   remains in 'destroying_environment' state.
@@ -967,7 +1025,18 @@ class RunEngineManager(Process):
 
                 if ws["unexpected_shutdown"]:
                     # Shutdown was not requested by the manager (caused by external client).
-                    self._loop.create_task(self._confirm_re_worker_exit())
+                    if self._manager_state in (MState.CREATING_ENVIRONMENT, MState.CLOSING_ENVIRONMENT):
+                        # The state is managed by the task that is opening or closing the environment.
+                        self._loop.create_task(self._confirm_re_worker_exit())
+                    else:
+                        report_available = ws["re_report_available"] and (
+                            self._manager_state in (MState.EXECUTING_QUEUE, MState.PAUSED)
+                        )
+                        try:
+                            await self._handle_worker_unexpected_shutdown(report_available=report_available)
+                        except Exception as ex:
+                            logger.exception("Failed to process unexpected shutdown of RE Worker: %s", ex)
+                        continue
 
                 if not self._exec_loop_deactivated_event.is_set() and not ws["ip_kernel_captured"]:
                     # Expected to be used only if IPython kernel is used.

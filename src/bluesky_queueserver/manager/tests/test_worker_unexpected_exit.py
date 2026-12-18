@@ -677,7 +677,9 @@ def _create_manager_stub(*, env_open, failing_step=None):
 
     class _Manager:
         _handle_worker_unexpected_exit = RunEngineManager._handle_worker_unexpected_exit
+        _handle_worker_unexpected_shutdown = RunEngineManager._handle_worker_unexpected_shutdown
         _worker_environment_lost = RunEngineManager._worker_environment_lost
+        _worker_environment_lost_start = RunEngineManager._worker_environment_lost_start
         _is_environment_lost = RunEngineManager._is_environment_lost
         _is_worker_expected = RunEngineManager._is_worker_expected
         _check_worker_unexpected_exit = RunEngineManager._check_worker_unexpected_exit
@@ -1826,3 +1828,280 @@ def test_process_plan_report_completed():
     assert manager._plan_queue.item_completed_params["run_uids"] == ["run-uid-1"]
     assert manager.n_start_plan_task == 1
     assert manager._manager_state == MState.EXECUTING_QUEUE
+
+
+def _create_shutdown_stub(*, state, item_running, report_available=False, failing_step=None):
+    """
+    Create a stub replacing RE Manager for testing ``_handle_worker_unexpected_shutdown``. The real
+    implementations of ``_handle_worker_unexpected_shutdown``, ``_worker_environment_lost_start``
+    and ``_worker_environment_lost`` are used. The sequence of the executed steps is saved in
+    ``manager.steps``. The step ``failing_step`` (``"report"`` or ``"confirm"``) raises ``RuntimeError``.
+    If ``report_available`` is ``True``, processing of the plan report completes the running item.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    def maybe_fail(step):
+        if step == failing_step:
+            raise RuntimeError(f"Failure at step {step!r}")
+
+    class _PlanQueue:
+        def __init__(self, manager):
+            self.manager = manager
+            self.item_running = item_running
+            self.item_stopped_params = None
+
+        def is_item_running(self):
+            return self.item_running
+
+        async def set_processed_item_as_stopped(self, **kwargs):
+            if self.item_running:
+                self.manager.steps.append("item_stopped")
+                self.item_stopped_params = kwargs
+                self.item_running = False
+
+    class _TaskResults:
+        def __init__(self, manager):
+            self.manager = manager
+
+        async def clear_running_tasks(self):
+            self.manager.steps.append("clear_running_tasks")
+
+    class _Manager:
+        _handle_worker_unexpected_shutdown = RunEngineManager._handle_worker_unexpected_shutdown
+        _worker_environment_lost = RunEngineManager._worker_environment_lost
+        _worker_environment_lost_start = RunEngineManager._worker_environment_lost_start
+
+        def __init__(self):
+            self._manager_state = MState(state)
+            self._environment_exists = True
+            self._environment_generation = 0
+            self._worker_state_info = {"re_state": "idle"}
+            self._re_run_list = [{"uid": "run-uid-1", "scan_id": 1}] if item_running else []
+            self._re_run_list_uid = "run-list-uid-1"
+            self._running_task_uid = "task-uid-1" if state == "executing_task" else None
+            self._re_pause_pending = True
+            self._fut_manager_task_completed = None
+            self._exec_loop_deactivated_event = None
+            self._plan_queue = _PlanQueue(self)
+            self._task_results = _TaskResults(self)
+            self.steps = []
+            # The list of states of RE Manager at each step
+            self.states = []
+
+        def _status_update(self):
+            pass
+
+        def _step(self, step):
+            self.steps.append(step)
+            self.states.append(self._manager_state)
+            maybe_fail(step)
+
+        async def _process_plan_report(self):
+            self._step("report")
+            if report_available:
+                self._plan_queue.item_running = False
+
+        async def _confirm_re_worker_exit(self):
+            self._step("confirm")
+            self._environment_exists = False
+            self._environment_generation += 1
+            return True, ""
+
+        async def _autostart_disable(self):
+            self._step("autostart_disable")
+            return True, ""
+
+        async def _queue_stop_deactivate(self):
+            self._step("queue_stop_deactivate")
+            return True, ""
+
+    return _Manager()
+
+
+# fmt: off
+@pytest.mark.parametrize("state, item_running", [
+    ("paused", True),
+    ("executing_queue", True),
+    ("starting_queue", False),
+    ("executing_task", False),
+    ("idle", False),
+])
+# fmt: on
+def test_handle_worker_unexpected_shutdown(state, item_running):
+    """
+    ``_handle_worker_unexpected_shutdown``: the environment is shut down without request from
+    RE Manager (e.g. ``quit`` command is sent to IPython kernel by a client). The exit of the worker
+    is confirmed and the state of RE Manager is restored: RE Manager is switched to 'idle' state,
+    the running item is recorded as failed with the list of started runs and pushed back to
+    the queue and autostart is disabled if a plan was running. Without the cleanup, RE Manager
+    remains in the current state (e.g. 'paused') and can not be used until it is restarted.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_shutdown_stub(state=state, item_running=item_running)
+    asyncio.run(manager._handle_worker_unexpected_shutdown())
+
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._worker_state_info is None
+    assert manager._running_task_uid is None
+    assert manager._re_pause_pending is False
+    assert manager._re_run_list == []
+
+    # The requests (e.g. to open the environment) are not accepted until the cleanup is completed
+    assert set(manager.states) == {MState.DESTROYING_ENVIRONMENT}
+
+    if item_running:
+        expected_steps = ["confirm", "autostart_disable", "queue_stop_deactivate", "clear_running_tasks"]
+        expected_steps += ["item_stopped"]
+        params = manager._plan_queue.item_stopped_params
+        assert params["exit_status"] == "failed"
+        assert params["err_msg"] == "RE Worker environment was closed unexpectedly"
+        assert params["run_uids"] == ["run-uid-1"]
+        assert params["scan_ids"] == [1]
+    else:
+        expected_steps = ["confirm", "queue_stop_deactivate", "clear_running_tasks"]
+        assert manager._plan_queue.item_stopped_params is None
+    assert manager.steps == expected_steps
+
+
+def test_handle_worker_unexpected_shutdown_report_available():
+    """
+    ``_handle_worker_unexpected_shutdown``: the plan report is available (e.g. the paused plan was
+    stopped by the client before the environment was shut down). The report is processed before
+    the exit of the worker is confirmed, so the plan is not recorded as failed with the message
+    that the environment was closed. Autostart is disabled, because a plan was running.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_shutdown_stub(state="paused", item_running=True, report_available=True)
+    asyncio.run(manager._handle_worker_unexpected_shutdown(report_available=True))
+
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._plan_queue.item_stopped_params is None
+    expected_steps = ["report", "autostart_disable", "confirm", "queue_stop_deactivate", "clear_running_tasks"]
+    assert manager.steps == expected_steps
+    assert set(manager.states) == {MState.DESTROYING_ENVIRONMENT}
+
+
+# fmt: off
+@pytest.mark.parametrize("failing_step, raises", [
+    ("report", False),
+    ("confirm", True),
+])
+# fmt: on
+def test_handle_worker_unexpected_shutdown_failure(failing_step, raises):
+    """
+    ``_handle_worker_unexpected_shutdown``: the state of RE Manager is restored even if one of
+    the steps fails. Failure to process the plan report does not interrupt the sequence:
+    the exit of the worker is still confirmed and the item is recorded as failed.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    manager = _create_shutdown_stub(state="paused", item_running=True, failing_step=failing_step)
+
+    if raises:
+        with pytest.raises(RuntimeError, match=failing_step):
+            asyncio.run(manager._handle_worker_unexpected_shutdown(report_available=True))
+    else:
+        asyncio.run(manager._handle_worker_unexpected_shutdown(report_available=True))
+
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager._re_pause_pending is False
+    assert "confirm" in manager.steps
+    assert manager.steps[-1] == "item_stopped"
+    assert manager._plan_queue.item_stopped_params["err_msg"] == "RE Worker environment was closed unexpectedly"
+
+
+# fmt: off
+@pytest.mark.parametrize("state, report_in_state, handler_called, report_available", [
+    ("paused", True, True, True),
+    ("paused", False, True, False),
+    ("executing_queue", True, True, True),
+    ("executing_task", True, True, False),
+    ("idle", False, True, False),
+    ("closing_environment", False, False, None),
+    ("creating_environment", False, False, None),
+])
+# fmt: on
+def test_periodic_worker_state_request_unexpected_shutdown(
+    fast_sleep, state, report_in_state, handler_called, report_available
+):
+    """
+    ``_periodic_worker_state_request``: the worker reports that the environment was shut down
+    without request from RE Manager. The handler that restores the state of RE Manager is called,
+    unless RE Manager is opening or closing the environment: the state is managed by the tasks
+    that open or close the environment and only the exit of the worker is confirmed as before.
+    The handler is requested to process the plan report only if the report is available and
+    a plan is expected to be running. The polling loop keeps running if the handler fails.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    ws = {
+        "re_state": "idle",
+        "plans_and_devices_list_updated": False,
+        "completed_tasks_available": False,
+        "unexpected_shutdown": True,
+        "re_report_available": report_in_state,
+        "ip_kernel_captured": False,
+        "environment_state": "closing",
+    }
+
+    class _Manager:
+        _is_worker_expected = RunEngineManager._is_worker_expected
+        _use_ipython_kernel = True
+        _worker_state_info = None
+
+        def __init__(self):
+            self._manager_state = MState(state)
+            self._environment_exists = state != "creating_environment"
+            self._loop = asyncio.get_running_loop()
+            self._exec_loop_deactivated_event = asyncio.Event()
+            self._fut_manager_task_completed = self._loop.create_future()
+            self.handler_params = []
+            self.n_confirm = 0
+            self.done = asyncio.Event()
+
+        def _status_update(self):
+            pass
+
+        async def _worker_request_state(self):
+            return ws, ""
+
+        async def _handle_worker_unexpected_shutdown(self, *, report_available=False):
+            self.handler_params.append(report_available)
+            self._environment_exists = False
+            self._manager_state = MState.IDLE
+            self.done.set()
+            raise RuntimeError("Unexpected error")
+
+        async def _confirm_re_worker_exit(self):
+            self.n_confirm += 1
+            self._environment_exists = False
+            self._manager_state = MState.IDLE
+            self.done.set()
+            return True, ""
+
+    async def run_test():
+        manager = _Manager()
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            await asyncio.wait_for(manager.done.wait(), timeout=5)
+            # Let the loop make a few more iterations
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            task.cancel()
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    if handler_called:
+        assert manager.handler_params == [report_available]
+        assert manager.n_confirm == 0
+    else:
+        assert manager.handler_params == []
+        assert manager.n_confirm == 1

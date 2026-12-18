@@ -1492,3 +1492,81 @@ def test_ip_kernel_interrupt_04(
     assert resp9["msg"] == ""
 
     assert wait_for_condition(time=3, condition=condition_environment_closed)
+
+
+@pytest.mark.parametrize("option", ["idle", "paused"])
+@pytest.mark.skipif(not use_ipykernel_for_tests(), reason="Test is run only with IPython worker")
+def test_ip_kernel_unexpected_shutdown_01(re_manager, ip_kernel_simple_client, option):  # noqa: F811
+    """
+    The environment is shut down by a client connected directly to IPython kernel ('quit' command)
+    while RE Manager is idle or a plan is paused. RE Manager detects that the environment is closed
+    and switches to 'idle' state. The paused plan is added to history as failed with the list of
+    started runs and pushed back to the queue, and autostart is disabled. The environment can be
+    opened again. (RE Manager used to remain in 'paused' state with the running item and without
+    the environment: all requests to continue the plan and to open, close or destroy the environment
+    were rejected.)
+    """
+    using_ipython = use_ipykernel_for_tests()
+    assert using_ipython, "The test can be run only in IPython mode"
+
+    plan_paused = option == "paused"
+
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True
+    assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    if plan_paused:
+        params = {"item": _plan4, "user": _user, "user_group": _user_group}
+        resp, _ = zmq_request("queue_item_add", params)
+        assert resp["success"] is True
+        resp, _ = zmq_request("queue_autostart", params={"enable": True})
+        assert resp["success"] is True
+
+        ttime.sleep(3)  # Wait for the run to be started and the run list downloaded by the manager
+
+        resp, _ = zmq_request("re_pause", params={"option": "immediate"})
+        assert resp["success"] is True, pprint.pformat(resp)
+        assert wait_for_condition(10, condition_manager_paused)
+
+        status = get_manager_status()
+        assert status["running_item_uid"] is not None
+        assert status["queue_autostart_enabled"] is True
+
+    ip_kernel_simple_client.start()
+    ip_kernel_simple_client.execute("quit")
+
+    assert wait_for_condition(time=10, condition=condition_environment_closed)
+
+    status = get_manager_status()
+    assert status["manager_state"] == "idle"
+    assert status["worker_environment_exists"] is False
+    assert status["worker_environment_state"] == "closed"
+    assert status["re_state"] is None
+    assert status["running_item_uid"] is None
+    assert status["pause_pending"] is False
+    assert status["queue_stop_pending"] is False
+    assert status["items_in_queue"] == (1 if plan_paused else 0)
+    assert status["items_in_history"] == (1 if plan_paused else 0)
+    assert status["queue_autostart_enabled"] is False
+
+    if plan_paused:
+        resp, _ = zmq_request("history_get")
+        assert resp["success"] is True
+        result = resp["items"][0]["result"]
+        assert result["exit_status"] == "failed"
+        assert result["msg"] == "RE Worker environment was closed unexpectedly"
+        assert len(result["run_uids"]) == 1
+        assert len(result["scan_ids"]) == 1
+
+        resp, _ = zmq_request("re_runs")
+        assert resp["success"] is True
+        assert resp["run_list"] == []
+
+    # The environment can be opened and closed again
+    resp, _ = zmq_request("environment_open")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+    resp, _ = zmq_request("environment_close")
+    assert resp["success"] is True, pprint.pformat(resp)
+    assert wait_for_condition(time=10, condition=condition_environment_closed)

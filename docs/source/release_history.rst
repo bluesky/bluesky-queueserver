@@ -85,6 +85,16 @@ Fixed
   the state of RE Manager or the running item if the environment was lost, including the case
   when the new environment is already open and a plan is running in it.
 
+- RE Manager remained in the current state (e.g. ``paused``) without the environment if
+  the environment was shut down by a client connected directly to IPython kernel (e.g. ``quit``
+  command sent from Jupyter Console while a plan was paused). The requests to continue the plan
+  and to open, close or destroy the environment were rejected and RE Manager had to be restarted.
+  Now RE Manager switches to ``idle`` state. The running plan is added to history with
+  ``exit_status='failed'``, the message ``'RE Worker environment was closed unexpectedly'``
+  and the UIDs of the started runs and pushed back to the front of the queue, and queue autostart
+  is disabled. If the plan was completed by the client before the environment was shut down,
+  the plan is added to history based on the plan report.
+
 - Console output, logs and status messages could stop being printed and published, and RE Manager
   could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed
   while writing console output (e.g. killed by the OS, by ``environment_destroy`` API or by restart

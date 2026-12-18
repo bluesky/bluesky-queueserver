@@ -1590,7 +1590,10 @@ Description   Enable/disable autostart mode. In autostart mode, the queue execut
                 :ref:`method_queue_mode_set` API);
 
               - the worker process terminated unexpectedly (e.g. was killed by the OS) or the environment
-                was destroyed (see :ref:`method_environment_destroy` API) while a plan was running.
+                was destroyed (see :ref:`method_environment_destroy` API) while a plan was running;
+
+              - the environment was shut down by a client connected directly to IPython kernel
+                (e.g. 'quit' command) while a plan was running or paused.
 
               The autostart mode may be enabled/disabled at any time. If the queue contains items,
               but queue can not be started immediately, e.g. due to environment being closed,

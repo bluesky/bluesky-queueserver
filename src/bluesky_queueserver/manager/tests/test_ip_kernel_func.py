@@ -1,3 +1,4 @@
+import os
 import pprint
 import time as ttime
 
@@ -1570,3 +1571,97 @@ def test_ip_kernel_unexpected_shutdown_01(re_manager, ip_kernel_simple_client, o
     resp, _ = zmq_request("environment_close")
     assert resp["success"] is True, pprint.pformat(resp)
     assert wait_for_condition(time=10, condition=condition_environment_closed)
+
+
+@pytest.mark.parametrize("option", ["wait", "destroy"])
+@pytest.mark.skipif(not use_ipykernel_for_tests(), reason="Test is run only with IPython worker")
+def test_ip_kernel_unexpected_shutdown_02(tmp_path, re_manager_cmd, ip_kernel_simple_client, option):  # noqa: F811
+    """
+    The environment is shut down by a client connected directly to IPython kernel ('quit' command)
+    and the worker is executing a slow exit handler ('atexit') registered in startup code.
+    RE Manager remains in 'closing_environment' state until the handler is executed and the worker
+    process exits: the environment is not reported as closed and the new environment can not be opened
+    while the worker process is running. (RE Manager used to report the environment as closed within
+    a second. If the new environment was opened while the old worker was running, the requests
+    sent to the new worker were read by both processes, since the processes use the same pipe.
+    The new environment was unresponsive or was never reported as opened.)
+
+    The worker may be killed while it is executing the handler by destroying the environment
+    (``option == "destroy"``).
+    """
+    using_ipython = use_ipykernel_for_tests()
+    assert using_ipython, "The test can be run only in IPython mode"
+
+    handler_time = 6
+    marker_started, marker_finished = "SLOW_EXIT_HANDLER_STARTED", "SLOW_EXIT_HANDLER_FINISHED"
+    code = f"""
+import atexit
+import time
+
+def _slow_exit_handler():
+    print({marker_started!r}, flush=True)
+    time.sleep({handler_time})
+    print({marker_finished!r}, flush=True)
+
+atexit.register(_slow_exit_handler)
+"""
+    stdout_path = os.path.join(tmp_path, "re_manager_stdout.txt")
+    pc_path = copy_default_profile_collection(tmp_path)
+    append_code_to_last_startup_file(pc_path, code)
+
+    def condition_closing(msg):
+        return msg["manager_state"] == "closing_environment"
+
+    with open(stdout_path, "w") as f_stdout:
+        re_manager = re_manager_cmd(["--startup-dir", pc_path], stdout=f_stdout, stderr=f_stdout)
+
+        resp, _ = zmq_request("environment_open")
+        assert resp["success"] is True
+        assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+        ip_kernel_simple_client.start()
+        ip_kernel_simple_client.execute("quit")
+        t_quit = ttime.time()
+
+        assert wait_for_condition(time=3, condition=condition_closing)
+
+        # The worker is executing the exit handler: the environment is not closed
+        ttime.sleep(2)
+        status = get_manager_status()
+        assert status["manager_state"] == "closing_environment"
+        assert status["worker_environment_exists"] is True
+
+        for method in ("environment_open", "environment_close"):
+            resp, _ = zmq_request(method)
+            assert resp["success"] is False, f"method={method!r} resp={resp}"
+
+        if option == "destroy":
+            resp, _ = zmq_request("environment_destroy")
+            assert resp["success"] is True, pprint.pformat(resp)
+
+        assert wait_for_condition(time=handler_time + 10, condition=condition_environment_closed)
+        t_closed = ttime.time() - t_quit
+        if option == "destroy":
+            assert t_closed < handler_time, f"t_closed={t_closed}"
+        else:
+            assert t_closed > handler_time - 0.5, f"t_closed={t_closed}"
+
+        # The new environment is functional: the worker responds to the request to close the environment
+        resp, _ = zmq_request("environment_open")
+        assert resp["success"] is True, pprint.pformat(resp)
+        assert wait_for_condition(time=timeout_env_open, condition=condition_environment_created)
+
+        ip_kernel_simple_client.stop()
+        resp, _ = zmq_request("environment_close")
+        assert resp["success"] is True, pprint.pformat(resp)
+        assert wait_for_condition(time=handler_time + 10, condition=condition_environment_closed)
+
+        re_manager.stop_manager()
+
+    with open(stdout_path) as f:
+        output = f.read()
+    # The handler is executed when each of the two environments is closed (unless the worker is killed)
+    assert output.count(marker_started) == 2
+    assert output.count(marker_finished) == (1 if option == "destroy" else 2)
+    assert "UnpicklingError" not in output
+    assert "The previous RE Worker process is still running" not in output

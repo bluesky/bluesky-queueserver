@@ -89,11 +89,26 @@ Fixed
   the environment was shut down by a client connected directly to IPython kernel (e.g. ``quit``
   command sent from Jupyter Console while a plan was paused). The requests to continue the plan
   and to open, close or destroy the environment were rejected and RE Manager had to be restarted.
-  Now RE Manager switches to ``idle`` state. The running plan is added to history with
+  Now RE Manager switches to ``closing_environment`` state and then to ``idle`` state once
+  the worker process exits. The running plan is added to history with
   ``exit_status='failed'``, the message ``'RE Worker environment was closed unexpectedly'``
   and the UIDs of the started runs and pushed back to the front of the queue, and queue autostart
   is disabled. If the plan was completed by the client before the environment was shut down,
   the plan is added to history based on the plan report.
+
+- RE Manager reported the environment as closed while the worker process was still executing
+  exit handlers (``atexit``) if the environment was shut down by a client connected directly to
+  IPython kernel. If a new environment was opened before the old worker process exited,
+  two worker processes were reading requests from the same pipe: the new environment
+  was unresponsive or was never reported as opened. Now RE Manager remains in
+  ``closing_environment`` state until the handlers are executed and the worker process exits,
+  the same as if the environment is closed using ``environment_close`` API. The environment
+  may be destroyed (``environment_destroy`` API) if the worker does not exit. The worker process
+  is killed if RE Manager fails to confirm that the process exited.
+
+- Watchdog kills the previous RE Worker process if it is still running when the new worker
+  process is started (e.g. RE Manager failed to join the process after closing the environment),
+  so that two worker processes never run at the same time.
 
 - The repeated request to destroy the environment (``environment_destroy`` API) is rejected
   if the environment is already being destroyed (``manager_state`` is ``destroying_environment``).

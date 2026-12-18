@@ -491,3 +491,56 @@ def test_WatchdogProcess_9():
     wp._re_manager.exit(restart=False)
     wp_th.join(5)
     assert not wp_th.is_alive()
+
+
+def test_WatchdogProcess_10():
+    """
+    The previous worker process is killed if it is still running when the new worker is started.
+    The worker processes use the same pipe for communication with RE Manager, so two processes
+    must never run at the same time. RE Manager is expected to request to start the worker only if
+    the previous worker exited. The test verifies that Watchdog kills the remaining process if
+    the request is sent while the process is running (e.g. RE Manager failed to join the process
+    after closing the environment).
+    """
+    wp = WatchdogProcess(cls_run_engine_manager=ReManagerEmulation, cls_run_engine_worker=ReWorkerEmulation)
+    wp_th = threading.Thread(target=wp.run)
+    wp_th.start()
+    ttime.sleep(0.1)
+
+    workers = []
+
+    def start_worker():
+        params = {"user_group_permissions": {}}
+        response = wp._re_manager.send_msg_to_watchdog("start_re_worker", params=params)
+        assert response["success"] is True
+        workers.append(wp._re_worker)
+        return wp._re_worker
+
+    try:
+        worker_1 = start_worker()
+        assert worker_1.is_alive()
+
+        worker_2 = start_worker()
+        assert worker_2 is not worker_1
+        assert not worker_1.is_alive()
+        assert worker_2.is_alive()
+
+        response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+        assert response["success"] is True
+        assert not worker_2.is_alive()
+
+        # The new worker is started if the previous worker is not running
+        worker_3 = start_worker()
+        assert worker_3.is_alive()
+
+        response = wp._re_manager.send_msg_to_watchdog("kill_re_worker")
+        assert response["success"] is True
+        assert not worker_3.is_alive()
+    finally:
+        # The emulated workers are threads: a running thread prevents the test process from exiting.
+        for worker in workers:
+            worker.kill()
+        wp._re_manager.exit(restart=False)
+        wp_th.join(5)
+
+    assert not wp_th.is_alive()

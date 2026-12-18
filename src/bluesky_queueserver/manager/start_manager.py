@@ -146,6 +146,13 @@ class WatchdogProcess:
         """
         logger.info("Starting RE Worker ...")
         try:
+            # The previous worker process is expected to exit before the new process is started.
+            #   All worker processes use the same pipe for communication with RE Manager, so
+            #   the process that is still running must be killed.
+            if hasattr(self._re_worker, "is_alive") and self._re_worker.is_alive():
+                logger.error("The previous RE Worker process is still running. Killing the process ...")
+                self._re_worker.kill()
+                self._re_worker.join()
             # The relay for the previous worker process is expected to be finished.
             self._finish_worker_msg_relay()
             self._worker_msg_queue, self._worker_msg_relay = self._create_msg_relay("RE Worker Output Relay")

@@ -890,6 +890,9 @@ class RunEngineManager(Process):
         # The number of consecutive failed requests before checking if the worker process is alive.
         n_missed_max = 2
         n_missed = 0
+        # The errors are expected to repeat at each iteration: limit the rate of logged messages.
+        t_error_log_period = 60
+        t_error_logged = None
 
         def worker_expected():
             return (self._environment_exists or (self._manager_state == MState.CREATING_ENVIRONMENT)) and (
@@ -898,72 +901,79 @@ class RunEngineManager(Process):
 
         while True:
             await asyncio.sleep(t_period)
-            if not worker_expected():
-                n_missed = 0
-                continue
-
-            ws, _ = await self._worker_request_state()
-            if ws is None:
-                n_missed += 1
-                if n_missed >= n_missed_max:
+            try:
+                if not worker_expected():
                     n_missed = 0
-                    try:
-                        worker_alive, exitcode = await self._watchdog_worker_status()
-                        # The state may have changed while waiting for the response from Watchdog.
-                        if (worker_alive is False) and worker_expected():
-                            await self._handle_worker_unexpected_exit(exitcode=exitcode)
-                    except Exception as ex:
-                        logger.exception("Failed to process unexpected exit of RE Worker: %s", ex)
-                continue
+                    continue
 
-            n_missed = 0
-            # Logic to minimize the number of unnecessary status updates
-            update_status = False
-            if self._worker_state_info != ws:
-                self._worker_state_info = ws
-                update_status = True
+                ws, _ = await self._worker_request_state()
+                if ws is None:
+                    n_missed += 1
+                    if n_missed >= n_missed_max:
+                        n_missed = 0
+                        try:
+                            worker_alive, exitcode = await self._watchdog_worker_status()
+                            # The state may have changed while waiting for the response from Watchdog.
+                            if (worker_alive is False) and worker_expected():
+                                await self._handle_worker_unexpected_exit(exitcode=exitcode)
+                        except Exception as ex:
+                            logger.exception("Failed to process unexpected exit of RE Worker: %s", ex)
+                    continue
 
-            if ws["re_state"] == "paused":
-                self._re_pause_pending = False
-                self._status_update()
+                n_missed = 0
+                # Logic to minimize the number of unnecessary status updates
                 update_status = False
+                if self._worker_state_info != ws:
+                    self._worker_state_info = ws
+                    update_status = True
 
-            if ws["plans_and_devices_list_updated"]:
-                self._loop.create_task(self._load_existing_plans_and_devices_from_worker())
+                if ws["re_state"] == "paused":
+                    self._re_pause_pending = False
+                    self._status_update()
+                    update_status = False
 
-            if ws["completed_tasks_available"]:
-                self._loop.create_task(self._load_task_results_from_worker())
+                if ws["plans_and_devices_list_updated"]:
+                    self._loop.create_task(self._load_existing_plans_and_devices_from_worker())
 
-            if ws["unexpected_shutdown"]:
-                # Shutdown was not requested by the manager (caused by external client).
-                self._loop.create_task(self._confirm_re_worker_exit())
+                if ws["completed_tasks_available"]:
+                    self._loop.create_task(self._load_task_results_from_worker())
 
-            if not self._exec_loop_deactivated_event.is_set() and not ws["ip_kernel_captured"]:
-                # Expected to be used only if IPython kernel is used.
-                self._exec_loop_deactivated_event.set()
+                if ws["unexpected_shutdown"]:
+                    # Shutdown was not requested by the manager (caused by external client).
+                    self._loop.create_task(self._confirm_re_worker_exit())
 
-            if self._manager_state == MState.CLOSING_ENVIRONMENT:
-                if ws["environment_state"] == "closing":
-                    self._fut_manager_task_completed.set_result(True)
+                if not self._exec_loop_deactivated_event.is_set() and not ws["ip_kernel_captured"]:
+                    # Expected to be used only if IPython kernel is used.
+                    self._exec_loop_deactivated_event.set()
 
-            elif self._manager_state == MState.CREATING_ENVIRONMENT:
-                # If RE Worker environment fails to open, then it switches to 'closing' state.
-                #   Closing must be confirmed by Manager before it is closed.
-                done = not self._use_ipython_kernel or not ws["ip_kernel_captured"]
-                if done and ws["environment_state"] in ("idle", "executing_plan", "executing_task"):
-                    self._fut_manager_task_completed.set_result(True)
-                if done and ws["environment_state"] == "closing":
-                    self._fut_manager_task_completed.set_result(False)
+                if self._manager_state == MState.CLOSING_ENVIRONMENT:
+                    if ws["environment_state"] == "closing":
+                        self._fut_manager_task_completed.set_result(True)
 
-            elif self._manager_state in (MState.EXECUTING_QUEUE, MState.PAUSED):
-                if ws["re_report_available"]:
-                    self._loop.create_task(self._process_plan_report())
+                elif self._manager_state == MState.CREATING_ENVIRONMENT:
+                    # If RE Worker environment fails to open, then it switches to 'closing' state.
+                    #   Closing must be confirmed by Manager before it is closed.
+                    done = not self._use_ipython_kernel or not ws["ip_kernel_captured"]
+                    if done and ws["environment_state"] in ("idle", "executing_plan", "executing_task"):
+                        self._fut_manager_task_completed.set_result(True)
+                    if done and ws["environment_state"] == "closing":
+                        self._fut_manager_task_completed.set_result(False)
 
-                if ws["run_list_updated"]:
-                    self._loop.create_task(self._download_run_list())
+                elif self._manager_state in (MState.EXECUTING_QUEUE, MState.PAUSED):
+                    if ws["re_report_available"]:
+                        self._loop.create_task(self._process_plan_report())
 
-            if update_status:
-                self._status_update()
+                    if ws["run_list_updated"]:
+                        self._loop.create_task(self._download_run_list())
+
+                if update_status:
+                    self._status_update()
+            except Exception as ex:
+                # The loop must keep running: it is the only mechanism that updates the state of
+                #   the worker and detects unexpected termination of the worker process.
+                if (t_error_logged is None) or (ttime.monotonic() - t_error_logged >= t_error_log_period):
+                    t_error_logged = ttime.monotonic()
+                    logger.exception("Failed to process the state of RE Worker: %s", ex)
 
     async def _process_plan_report(self):
         """

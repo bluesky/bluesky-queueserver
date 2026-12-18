@@ -834,6 +834,113 @@ def test_periodic_worker_state_request_handler_error(fast_sleep):
     assert manager._plan_queue.item_stopped_params["err_msg"] == err_msg_killed
 
 
+def test_periodic_worker_state_request_request_error(fast_sleep):
+    """
+    ``_periodic_worker_state_request``: an exception raised by the request for the worker state
+    (other than timeout, which is handled by ``_worker_request_state``) does not stop the polling
+    loop. The failed requests are not counted as missed: the worker is requested twice more
+    before Watchdog is asked whether the worker process is alive.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    responses = [RuntimeError("Unexpected error"), RuntimeError("Unexpected error"), None, None]
+
+    class _Manager:
+        _environment_exists = True
+        _manager_state = MState.IDLE
+
+        def __init__(self):
+            self.handler_called = asyncio.Event()
+            self.n_watchdog_requests = 0
+
+        async def _worker_request_state(self):
+            response = responses.pop(0) if responses else None
+            if isinstance(response, Exception):
+                raise response
+            return response, "Timeout occurred while processing the request"
+
+        async def _watchdog_worker_status(self):
+            assert responses == []
+            self.n_watchdog_requests += 1
+            return False, -9
+
+        async def _handle_worker_unexpected_exit(self, exitcode=None):
+            self._environment_exists = False
+            self.handler_called.set()
+
+    async def run_test():
+        manager = _Manager()
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            # Times out if the polling loop exited after the exception.
+            await asyncio.wait_for(manager.handler_called.wait(), timeout=5)
+            assert not task.done()
+        finally:
+            task.cancel()
+        return manager
+
+    manager = asyncio.run(run_test())
+    assert responses == []
+    assert manager.n_watchdog_requests == 1
+
+
+def test_periodic_worker_state_request_processing_error(fast_sleep):
+    """
+    ``_periodic_worker_state_request``: an exception raised while processing the state received
+    from the worker (e.g. the state is missing a key) does not stop the polling loop. The state
+    received at the next iteration is processed.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    ws_valid = {
+        "re_state": "idle",
+        "plans_and_devices_list_updated": False,
+        "completed_tasks_available": False,
+        "unexpected_shutdown": False,
+        "ip_kernel_captured": False,
+    }
+    responses = [{"re_state": "idle"}, ws_valid]
+
+    class _Manager:
+        _environment_exists = True
+        _manager_state = MState.IDLE
+        _worker_state_info = None
+        _use_ipython_kernel = False
+
+        def __init__(self):
+            self._exec_loop_deactivated_event = asyncio.Event()
+            self.n_status_updates = 0
+
+        def _status_update(self):
+            self.n_status_updates += 1
+
+        async def _worker_request_state(self):
+            return (responses.pop(0) if responses else ws_valid), ""
+
+    async def run_test():
+        manager = _Manager()
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            for _ in range(1000):
+                await asyncio.sleep(0)
+                if manager._worker_state_info == ws_valid:
+                    break
+            # Let the loop make a few more iterations
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            task.cancel()
+        return manager
+
+    manager = asyncio.run(run_test())
+    assert responses == []
+    assert manager._worker_state_info == ws_valid
+    assert manager._exec_loop_deactivated_event.is_set()
+    # The status is updated only after the valid state is processed
+    assert manager.n_status_updates == 1
+
+
 def _create_set_state_stub(*, env_lost_before_wait=False):
     """
     Create a stub replacing RE Manager for testing ``_set_manager_state`` in IPython kernel mode.

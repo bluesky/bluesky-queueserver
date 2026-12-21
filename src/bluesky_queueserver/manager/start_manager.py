@@ -840,7 +840,9 @@ def start_manager():
     setup_console_output_redirection(msg_queue)
 
     log_level = settings.console_logging_level
-    logging.basicConfig(level=max(logging.WARNING, log_level))
+    # The root handler created before the output was redirected (in 'Settings') writes directly
+    #   to the terminal, bypassing the console output stream.
+    logging.basicConfig(level=max(logging.WARNING, log_level), force=True)
     setup_loggers(log_level=log_level)
 
     # Optionally save settings to a YAML file (used for testing)

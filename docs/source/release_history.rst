@@ -73,9 +73,9 @@ Fixed
 - Console output and status messages could stop being printed and published, and RE Manager could
   fail to exit, if the RE Worker or RE Manager process was killed while writing console output.
 
-- Messages logged by Bluesky, Ophyd or startup code in the worker environment were printed even if
-  console output was disabled and were not published to 0MQ console output socket (Python 3.13
-  and older).
+- Messages logged by loggers other than ``bluesky_queueserver`` loggers (e.g. by Bluesky, Ophyd or
+  startup code) were printed even if console output was disabled and were not published to
+  0MQ console output socket.
 
 v0.0.27 (2026-11-16)
 ====================

@@ -4505,8 +4505,8 @@ class RunEngineManager(Process):
         """
         setup_console_output_redirection(msg_queue=self._msg_queue)
 
-        # The root handler inherited from the main process (with 'fork' start method) writes to
-        #   the output queue of the main process, which is not read in this process.
+        # The root handler inherited from the main process (with 'fork' start method) writes directly
+        #   to the terminal, bypassing the console output stream.
         logging.basicConfig(level=max(logging.WARNING, self._log_level), force=True)
         setup_loggers(log_level=self._log_level)
 

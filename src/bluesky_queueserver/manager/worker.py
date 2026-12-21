@@ -1742,8 +1742,8 @@ class RunEngineWorker(Process):
         # No output should be printed directly on the screen
         sys.__stdout__, sys.__stderr__ = sys.stdout, sys.stderr
 
-        # The root handler inherited from the main process (with 'fork' start method) writes to
-        #   the output queue of the main process, which is not read in this process.
+        # The root handler inherited from the main process (with 'fork' start method) writes directly
+        #   to the terminal, bypassing the console output stream.
         logging.basicConfig(level=max(logging.WARNING, self._log_level), force=True)
         setup_loggers(name="bluesky_queueserver", log_level=self._log_level)
         if self._config_dict.get("zmq_stream_logs", False):

@@ -158,6 +158,8 @@ def test_start_re_manager_console_output_1(re_manager_cmd, console_print, consol
         # Logging from Worker
         assert "bluesky_queueserver.manager.worker worker:" in collected_stdout
         assert "RE Environment is ready" in collected_stdout
+        # The last message printed by the worker process before it exits
+        assert "Run Engine environment was closed successfully" in collected_stdout
         # Printing from live table
         assert "generator count" in collected_stdout
         assert "Run was closed:" in collected_stdout

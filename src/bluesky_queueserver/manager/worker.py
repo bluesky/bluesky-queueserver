@@ -4,6 +4,7 @@ import copy
 import enum
 import json
 import logging
+import multiprocessing.util
 import os
 import queue
 import re
@@ -1544,6 +1545,9 @@ class RunEngineWorker(Process):
         #   waits for the 'closing' state without timeout, so slow handlers only delay closing.
         logger.info("Running exit handlers ...")
         atexit._run_exitfuncs()
+        # Python 3.13+ flushes multiprocessing queues (including the console output queue) at exit
+        #   only through this handler, which was removed by 'atexit._clear()' at worker startup.
+        atexit.register(multiprocessing.util._exit_function)
 
         logger.info("Environment is waiting to be closed ...")
         self._env_state = EState.CLOSING

@@ -90,11 +90,21 @@ def test_start_re_manager_logging_1(re_manager_cmd, option):  # noqa: F811
     (False, False),
 ])
 # fmt: on
-def test_start_re_manager_console_output_1(re_manager_cmd, console_print, console_zmq):  # noqa: F811
+def test_start_re_manager_console_output_1(tmp_path, re_manager_cmd, console_print, console_zmq):  # noqa: F811
     """
     Test for printing and publishing the console output (--console-output and --zmq-publish).
     """
-    params = []
+    # The message is logged by a logger that is not a 'bluesky_queueserver' logger and is
+    #   printed by the handler of the root logger in the worker process.
+    marker_root_logger = "MESSAGE_PRINTED_BY_THE_ROOT_LOGGER_HANDLER"
+    pc_path = copy_default_profile_collection(tmp_path)
+    code = f"""
+import logging
+logging.getLogger("some_external_module").warning({marker_root_logger!r})
+"""
+    append_code_to_last_startup_file(pc_path, code)
+
+    params = ["--startup-dir", pc_path]
     if console_print is True:
         params.extend(["--console-output", "ON"])
     elif console_print is False:
@@ -160,6 +170,8 @@ def test_start_re_manager_console_output_1(re_manager_cmd, console_print, consol
         assert "RE Environment is ready" in collected_stdout
         # The last message printed by the worker process before it exits
         assert "Run Engine environment was closed successfully" in collected_stdout
+        # Logging by the root logger handler in the worker
+        assert marker_root_logger in collected_stdout
         # Printing from live table
         assert "generator count" in collected_stdout
         assert "Run was closed:" in collected_stdout

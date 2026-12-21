@@ -123,6 +123,12 @@ Fixed
   the queue lock held by the killed process was never released. Now the output of each process
   is collected in a separate queue, which is discarded after the process exits.
 
+- Messages logged in RE Worker and RE Manager processes by loggers other than ``bluesky_queueserver``
+  loggers (e.g. by Bluesky, Ophyd or startup code) were printed directly to the terminal and were not
+  published to 0MQ console output socket if the processes were started using ``fork`` method
+  (default for Python 3.13 and older on Linux). The messages were also printed if console output
+  was disabled (``--console-output OFF``).
+
 v0.0.27 (2026-11-16)
 ====================
 

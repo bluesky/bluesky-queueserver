@@ -34,9 +34,7 @@ Changed
   and an unsupported value was ignored.
 
 - Queue autostart is disabled if the environment is destroyed (``environment_destroy`` API) while
-  a plan is running, the same as if the RE Worker process terminates unexpectedly. The plan that
-  is pushed back to the queue is not restarted automatically when the environment is opened again.
-  The autostart mode is not changed if no plan was running.
+  a plan is running. The autostart mode is not changed if no plan was running.
 
 Deprecated
 ----------
@@ -56,78 +54,28 @@ Fixed
   when the environment was closed. Closing of the environment is now completed only after all
   handlers are executed (see :ref:`exit_handlers_in_startup_code`).
 
-- RE Manager now detects unexpected termination of the RE Worker process (e.g. the process is
-  killed by the OS or crashes) while the environment is open, being opened or being closed.
-  Previously RE Manager continued to report the existing environment and the running plan
-  until the environment was destroyed or RE Manager was restarted. Now the environment is
-  reported as closed and RE Manager switches to ``idle`` state within a few seconds.
-  The running plan is added to history with ``exit_status='failed'``, the message
-  ``'RE Worker process terminated unexpectedly'`` followed by the exit code of the process
-  (e.g. ``'RE Worker process terminated unexpectedly (exit code -9, SIGKILL)'``) and the UIDs
-  of the started runs and pushed back to the front of the queue. The message is also logged.
-  Queue autostart is disabled if a plan was running.
+- RE Manager detects unexpected termination of the RE Worker process (e.g. the process is killed
+  by the OS or crashes). The environment is reported as closed and RE Manager switches to ``idle``
+  state within a few seconds. The running plan is added to history as failed and pushed back to
+  the queue, and queue autostart is disabled. Previously the environment had to be destroyed or
+  RE Manager restarted.
 
-- The list of runs returned by ``re_runs`` API is cleared when the environment is destroyed
-  or the RE Worker process terminates unexpectedly. Previously the runs of the interrupted
-  plan were reported until the next plan was started.
+- RE Manager no longer becomes unusable if the environment is shut down by a client connected
+  directly to IPython kernel (e.g. ``quit`` command in Jupyter Console while a plan is paused).
+  RE Manager waits for the worker to exit and switches to ``idle`` state. The paused plan is
+  added to history as failed and pushed back to the queue, and queue autostart is disabled.
 
-- The ``pause_pending`` and ``queue_stop_pending`` status flags are cleared when the environment
-  is destroyed. Previously ``pause_pending`` remained set until the environment was opened again
-  and ``queue_stop_pending`` remained set until the queue was started again.
+- ``environment_destroy`` API: the interrupted plan is added to history with the UIDs and scan IDs
+  of the started runs; the list of runs (``re_runs`` API) and ``pause_pending`` and
+  ``queue_stop_pending`` status flags are cleared. A repeated request is rejected while
+  the environment is being destroyed.
 
-- The plan interrupted by destroying the environment is now added to history with the UIDs and
-  scan IDs of the started runs. Previously the lists were empty.
+- Console output and status messages could stop being printed and published, and RE Manager could
+  fail to exit, if the RE Worker or RE Manager process was killed while writing console output.
 
-- RE Manager could switch to ``idle`` state while a new environment was being opened, stop
-  monitoring the new worker and accept another request to open the environment. This happened
-  if the environment was destroyed and opened again while the request to start a plan was
-  waiting for the response from the unresponsive worker. The pending request no longer changes
-  the state of RE Manager or the running item if the environment was lost, including the case
-  when the new environment is already open and a plan is running in it.
-
-- RE Manager remained in the current state (e.g. ``paused``) without the environment if
-  the environment was shut down by a client connected directly to IPython kernel (e.g. ``quit``
-  command sent from Jupyter Console while a plan was paused). The requests to continue the plan
-  and to open, close or destroy the environment were rejected and RE Manager had to be restarted.
-  Now RE Manager switches to ``closing_environment`` state and then to ``idle`` state once
-  the worker process exits. The paused plan is added to history with
-  ``exit_status='failed'``, the message ``'RE Worker environment was closed unexpectedly'``
-  and the UIDs of the started runs and pushed back to the front of the queue, and queue autostart
-  is disabled. If the plan was completed by the client before the environment was shut down,
-  the plan is added to history based on the plan report.
-
-- RE Manager reported the environment as closed while the worker process was still executing
-  exit handlers (``atexit``) if the environment was shut down by a client connected directly to
-  IPython kernel. If a new environment was opened before the old worker process exited,
-  two worker processes were reading requests from the same pipe: the new environment
-  was unresponsive or was never reported as opened. Now RE Manager remains in
-  ``closing_environment`` state until the handlers are executed and the worker process exits,
-  the same as if the environment is closed using ``environment_close`` API. The environment
-  may be destroyed (``environment_destroy`` API) if the worker does not exit. The worker process
-  is killed if RE Manager fails to confirm that the process exited.
-
-- Watchdog kills the previous RE Worker process if it is still running when the new worker
-  process is started (e.g. RE Manager failed to join the process after closing the environment),
-  so that two worker processes never run at the same time.
-
-- The repeated request to destroy the environment (``environment_destroy`` API) is rejected
-  if the environment is already being destroyed (``manager_state`` is ``destroying_environment``).
-  Previously the repeated request was accepted. If a new environment was opened after
-  the environment was destroyed, RE Manager reported the new environment as closed in about
-  10 seconds, while the worker process was still running.
-
-- Console output, logs and status messages could stop being printed and published, and RE Manager
-  could fail to exit (including on ``SIGTERM``), if the RE Worker or RE Manager process was killed
-  while writing console output (e.g. killed by the OS, by ``environment_destroy`` API or by restart
-  of unresponsive RE Manager). The processes shared a single queue for collecting output and
-  the queue lock held by the killed process was never released. Now the output of each process
-  is collected in a separate queue, which is discarded after the process exits.
-
-- Messages logged in RE Worker and RE Manager processes by loggers other than ``bluesky_queueserver``
-  loggers (e.g. by Bluesky, Ophyd or startup code) were printed directly to the terminal and were not
-  published to 0MQ console output socket if the processes were started using ``fork`` method
-  (default for Python 3.13 and older on Linux). The messages were also printed if console output
-  was disabled (``--console-output OFF``).
+- Messages logged by Bluesky, Ophyd or startup code in the worker environment were printed even if
+  console output was disabled and were not published to 0MQ console output socket (Python 3.13
+  and older).
 
 v0.0.27 (2026-11-16)
 ====================

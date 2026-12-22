@@ -2321,3 +2321,156 @@ def test_periodic_worker_state_request_unexpected_shutdown(
         assert fut.result() is True
     else:
         assert not fut.done()
+
+
+@pytest.mark.parametrize("state", ["paused", "idle", "closing_environment"])
+@pytest.mark.parametrize("reply_delayed", [False, True])
+def test_periodic_worker_state_request_destroy_during_request(fast_sleep, state, reply_delayed):
+    """
+    ``_periodic_worker_state_request``: the request to destroy the environment is accepted while
+    the loop is waiting for the state of the worker and the worker reports that the environment
+    was shut down without request from RE Manager (the response was sent before the process was
+    killed). The response is discarded: processing of the shutdown is not started and RE Manager
+    remains in 'destroying_environment' state until the environment is destroyed. The response
+    is received before (``reply_delayed=False``) or after (``reply_delayed=True``) the task that
+    destroys the environment is started.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    ws = {
+        "re_state": "idle",
+        "plans_and_devices_list_updated": False,
+        "completed_tasks_available": False,
+        "unexpected_shutdown": True,
+        "re_report_available": False,
+        "ip_kernel_captured": False,
+        "environment_state": "closing",
+    }
+
+    class _PlanQueue:
+        def __init__(self):
+            self.item_running = state == "paused"
+            self.item_stopped_msgs = []
+
+        def is_item_running(self):
+            return self.item_running
+
+        async def set_processed_item_as_stopped(self, *, err_msg, **kwargs):
+            if self.item_running:
+                self.item_stopped_msgs.append(err_msg)
+                self.item_running = False
+
+    class _TaskResults:
+        async def clear_running_tasks(self):
+            pass
+
+    class _Manager:
+        _is_worker_expected = RunEngineManager._is_worker_expected
+        _kill_re_worker = RunEngineManager._kill_re_worker
+        _kill_re_worker_task = RunEngineManager._kill_re_worker_task
+        _kill_re_worker_and_wait = RunEngineManager._kill_re_worker_and_wait
+        _use_ipython_kernel = True
+
+        def __init__(self):
+            self._loop = asyncio.get_running_loop()
+            self._manager_state = MState(state)
+            self._environment_exists = True
+            self._environment_generation = 0
+            self._worker_state_info = None
+            self._re_run_list = []
+            self._re_run_list_uid = "run-list-uid-1"
+            self._running_task_uid = None
+            self._re_pause_pending = False
+            self._fut_manager_task_completed = self._loop.create_future()
+            self._exec_loop_deactivated_event = asyncio.Event()
+            self._exec_loop_deactivated_event.set()
+            self._plan_queue = _PlanQueue()
+            self._task_results = _TaskResults()
+
+            self.destroy_response = None
+            self.worker_killed = False
+            # The worker process is killed by Watchdog once the event is set
+            self.kill_worker_event = asyncio.Event()
+            self.n_requests = 0
+            self.n_shutdown_handler = 0
+            self.n_env_lost = 0
+            self.kill_task = None
+
+        def _status_update(self):
+            pass
+
+        async def _execute_background_task(self, bckg_fut):
+            self.kill_task = asyncio.ensure_future(bckg_fut)
+            await self.kill_task
+
+        async def _worker_request_state(self):
+            self.n_requests += 1
+            if self.worker_killed:
+                return None, "Timeout occurred while processing the request"
+            if self.destroy_response is None:
+                # The request to destroy the environment is processed while waiting for the response
+                self.destroy_response = await self._kill_re_worker()
+                if reply_delayed:
+                    for _ in range(10):
+                        await asyncio.sleep(0)
+                    assert self.kill_task is not None
+            return ws, ""
+
+        def _handle_worker_unexpected_shutdown(self, *, report_available=False):
+            self.n_shutdown_handler += 1
+            self._manager_state = MState.CLOSING_ENVIRONMENT
+            self._fut_manager_task_completed = self._loop.create_future()
+
+        async def _worker_environment_lost(self, **kwargs):
+            self.n_env_lost += 1
+            await RunEngineManager._worker_environment_lost(self, **kwargs)
+
+        async def _watchdog_kill_re_worker(self):
+            await self.kill_worker_event.wait()
+            self.worker_killed = True
+            return True
+
+        async def _watchdog_is_worker_alive(self):
+            return not self.worker_killed
+
+        async def _autostart_disable(self):
+            return True, ""
+
+        async def _queue_stop_deactivate(self):
+            return True, ""
+
+    async def run_test():
+        manager = _Manager()
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert not task.done()
+
+            # The environment is being destroyed (the worker process is not killed yet)
+            assert manager.destroy_response == (True, "")
+            assert manager.n_shutdown_handler == 0
+            assert manager._manager_state == MState.DESTROYING_ENVIRONMENT
+            assert manager._worker_state_info is None
+            assert manager.n_requests == 1
+
+            manager.kill_worker_event.set()
+            await asyncio.wait([manager.kill_task], timeout=5)
+            assert manager.kill_task.done()
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            task.cancel()
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager.kill_task.result() == (True, "")
+    assert manager.n_shutdown_handler == 0
+    assert manager.n_env_lost == 1
+    assert manager._manager_state == MState.IDLE
+    assert manager._environment_exists is False
+    assert manager.n_requests == 1
+    expected_msgs = ["RE Worker environment was destroyed"] if state == "paused" else []
+    assert manager._plan_queue.item_stopped_msgs == expected_msgs

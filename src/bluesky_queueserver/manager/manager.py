@@ -1067,6 +1067,12 @@ class RunEngineManager(Process):
                     continue
 
                 ws, _ = await self._worker_request_state()
+                # The environment may be destroyed or lost while waiting for the response. The state
+                #   is managed by the code that handles the loss of the environment: the response
+                #   (sent by the worker before it was killed) must not be processed.
+                if not self._is_worker_expected():
+                    n_missed = 0
+                    continue
                 if ws is None:
                     n_missed += 1
                     if n_missed >= n_missed_max:

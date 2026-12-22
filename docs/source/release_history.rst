@@ -33,6 +33,9 @@ Changed
   value. Previously an empty value of ``QSERVER_USE_IPYTHON_KERNEL`` was interpreted as ``OFF``
   and an unsupported value was ignored.
 
+- Queue autostart is disabled if the environment is destroyed (``environment_destroy`` API) while
+  a plan is running. The autostart mode is not changed if no plan was running.
+
 Deprecated
 ----------
 
@@ -50,6 +53,29 @@ Fixed
   ``bluesky.callbacks.buffer.BufferingWrapper`` (e.g. wrapping ``TiledWriter``) could be lost
   when the environment was closed. Closing of the environment is now completed only after all
   handlers are executed (see :ref:`exit_handlers_in_startup_code`).
+
+- RE Manager detects unexpected termination of the RE Worker process (e.g. the process is killed
+  by the OS or crashes). The environment is reported as closed and RE Manager switches to ``idle``
+  state within a few seconds. The running plan is added to history as failed and pushed back to
+  the queue, and queue autostart is disabled. Previously the environment had to be destroyed or
+  RE Manager restarted.
+
+- RE Manager no longer becomes unusable if the environment is shut down by a client connected
+  directly to IPython kernel (e.g. ``quit`` command in Jupyter Console while a plan is paused).
+  RE Manager waits for the worker to exit and switches to ``idle`` state. The paused plan is
+  added to history as failed and pushed back to the queue, and queue autostart is disabled.
+
+- ``environment_destroy`` API: the interrupted plan is added to history with the UIDs and scan IDs
+  of the started runs; the list of runs (``re_runs`` API) and ``pause_pending`` and
+  ``queue_stop_pending`` status flags are cleared. A repeated request is rejected while
+  the environment is being destroyed.
+
+- Console output and status messages could stop being printed and published, and RE Manager could
+  fail to exit, if the RE Worker or RE Manager process was killed while writing console output.
+
+- Messages logged by loggers other than ``bluesky_queueserver`` loggers (e.g. by Bluesky, Ophyd or
+  startup code) were printed even if console output was disabled and were not published to
+  0MQ console output socket.
 
 v0.0.27 (2026-11-16)
 ====================

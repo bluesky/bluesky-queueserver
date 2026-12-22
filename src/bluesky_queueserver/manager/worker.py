@@ -4,6 +4,7 @@ import copy
 import enum
 import json
 import logging
+import multiprocessing.util
 import os
 import queue
 import re
@@ -1544,6 +1545,9 @@ class RunEngineWorker(Process):
         #   waits for the 'closing' state without timeout, so slow handlers only delay closing.
         logger.info("Running exit handlers ...")
         atexit._run_exitfuncs()
+        # Python 3.13+ flushes multiprocessing queues (including the console output queue) at exit
+        #   only through this handler, which was removed by 'atexit._clear()' at worker startup.
+        atexit.register(multiprocessing.util._exit_function)
 
         logger.info("Environment is waiting to be closed ...")
         self._env_state = EState.CLOSING
@@ -1738,7 +1742,9 @@ class RunEngineWorker(Process):
         # No output should be printed directly on the screen
         sys.__stdout__, sys.__stderr__ = sys.stdout, sys.stderr
 
-        logging.basicConfig(level=max(logging.WARNING, self._log_level))
+        # The root handler inherited from the main process (with 'fork' start method) writes directly
+        #   to the terminal, bypassing the console output stream.
+        logging.basicConfig(level=max(logging.WARNING, self._log_level), force=True)
         setup_loggers(name="bluesky_queueserver", log_level=self._log_level)
         if self._config_dict.get("zmq_stream_logs", False):
             setup_log_streaming(msg_queue=self._msg_queue)

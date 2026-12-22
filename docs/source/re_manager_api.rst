@@ -785,7 +785,9 @@ Description   Initiate the operation of destroying of the existing (unresponsive
               environment. The operation fails if there is no existing environment.
               The request is accepted by the server if status fields **worker_environment_exists** is
               *True* or **manager_state** is *'creating_environment'*, otherwise the request is
-              rejected. The worker process is killed: 'atexit' handlers registered in the worker
+              rejected. The request is also rejected if the environment is already being destroyed
+              (**manager_state** is *'destroying_environment'*).
+              The worker process is killed: 'atexit' handlers registered in the worker
               environment are not executed and unprocessed buffered data may be lost.
 ------------  -----------------------------------------------------------------------------------------
 Parameters    **lock_key**: *str* (optional)
@@ -804,6 +806,29 @@ Execution     The request initiates the sequence of destroying the environment.
               'destroying_environment' while operation is in progress and switch to 'idle' when
               the operation completes and 'worker_environment_exists' is set False if environment
               was destroyed successfully.
+
+              If a plan was running, it is added to history with the message 'RE Worker environment
+              was destroyed' and the UIDs of the started runs and pushed back to the queue, and
+              queue autostart is disabled. If no plan was running, the autostart mode is not changed.
+              The pending request to stop the queue (see :ref:`method_queue_stop` API) is cancelled.
+
+              The request is not needed if the worker process terminated unexpectedly (e.g. was
+              killed by the OS): RE Manager detects the terminated process, sets
+              'worker_environment_exists' False and switches to 'idle' state automatically.
+              The running plan is added to history with the message 'RE Worker process
+              terminated unexpectedly' followed by the exit code of the process if it is known
+              (e.g. 'RE Worker process terminated unexpectedly (exit code -9, SIGKILL)') and
+              pushed back to the queue, and queue autostart is disabled. If no plan was running,
+              the autostart mode is not changed.
+
+              If the environment is shut down by a client connected directly to IPython kernel
+              (e.g. 'quit' command), RE Manager switches to 'closing_environment' state, waits
+              until the worker process executes 'atexit' handlers and exits and then switches to
+              'idle' state. The paused plan is added to history with the message
+              'RE Worker environment was closed unexpectedly' and pushed back to the queue,
+              and queue autostart is disabled. The request to destroy the environment is accepted
+              while RE Manager is in 'closing_environment' state and may be used if the worker
+              process does not exit.
 ============  =========================================================================================
 
 
@@ -1571,7 +1596,13 @@ Description   Enable/disable autostart mode. In autostart mode, the queue execut
               - running plan was stopped/aborted/halted;
 
               - running plan failed, unless the *'ignore_failures'* queue mode is enabled (see
-                :ref:`method_queue_mode_set` API).
+                :ref:`method_queue_mode_set` API);
+
+              - the worker process terminated unexpectedly (e.g. was killed by the OS) or the environment
+                was destroyed (see :ref:`method_environment_destroy` API) while a plan was running;
+
+              - the environment was shut down by a client connected directly to IPython kernel
+                (e.g. 'quit' command) while a plan was paused.
 
               The autostart mode may be enabled/disabled at any time. If the queue contains items,
               but queue can not be started immediately, e.g. due to environment being closed,

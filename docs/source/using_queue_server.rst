@@ -676,7 +676,9 @@ and streamed to all subscribed consumers.
 .. note::
 
     Use ``Ctrl-D`` to close the Jupyter Console. Typing ``quit`` or ``exit`` in Jupyter
-    console will close the kernel and cause the worker environment to close.
+    console will close the kernel and cause the worker environment to close. If a plan is
+    paused, the plan is added to history as failed and pushed back to the queue,
+    and queue autostart is disabled.
 
 See documentation on :ref:`qserver_console_cli` for more information.
 

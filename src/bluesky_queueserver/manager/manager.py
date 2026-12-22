@@ -716,7 +716,9 @@ class RunEngineManager(Process):
         else:
             logger.error("Environment can not be closed: %s", err_msg)
 
-        if self._manager_state == MState.DESTROYING_ENVIRONMENT:
+        # The environment may be destroyed or lost (and a new environment may be opened)
+        #   while waiting for the worker to confirm the exit.
+        if env_lost():
             return False, err_interrupted
 
         self._manager_state = MState.IDLE
@@ -1126,6 +1128,9 @@ class RunEngineManager(Process):
                     # If RE Worker environment fails to open, then it switches to 'closing' state.
                     #   Closing must be confirmed by Manager before it is closed.
                     done = not self._use_ipython_kernel or not ws["ip_kernel_captured"]
+                    # The worker may be polled again before the task that is opening the environment
+                    #   changes the state of RE Manager (e.g. while the exit of the worker is confirmed).
+                    done = done and not self._fut_manager_task_completed.done()
                     if done and ws["environment_state"] in ("idle", "executing_plan", "executing_task"):
                         self._fut_manager_task_completed.set_result(True)
                     if done and ws["environment_state"] == "closing":

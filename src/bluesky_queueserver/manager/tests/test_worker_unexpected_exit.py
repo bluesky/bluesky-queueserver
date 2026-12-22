@@ -1685,6 +1685,69 @@ def test_stop_re_worker_task_request_failed(env_closed):
     assert manager._running_task_uid is None
 
 
+# fmt: off
+@pytest.mark.parametrize("state, env_exists", [
+    ("destroying_environment", False),  # The cleanup is in progress
+    ("idle", False),  # The environment was lost
+    ("creating_environment", False),  # The new environment is being opened
+    ("executing_queue", True),  # The new environment is opened and a plan is running
+])
+# fmt: on
+def test_stop_re_worker_task_env_lost_during_exit_confirmation(state, env_exists):
+    """
+    ``_stop_re_worker_task``: the environment is lost (e.g. the worker process terminates) while
+    the task is waiting for the worker to confirm the exit. The task must not change the state
+    of RE Manager when the request completes: the state is managed by the code that handles
+    the loss of the environment and a new environment may already be opened.
+    """
+    from bluesky_queueserver.manager.manager import MState
+
+    class _TaskResults:
+        async def clear_running_tasks(self):
+            pass
+
+    class _Manager:
+        _stop_re_worker_task = RunEngineManager._stop_re_worker_task
+        _is_environment_lost = RunEngineManager._is_environment_lost
+
+        def __init__(self):
+            self._manager_state = MState.CLOSING_ENVIRONMENT
+            self._environment_exists = True
+            self._environment_generation = 0
+            self._running_task_uid = "task-uid-1"
+            self._task_results = _TaskResults()
+
+        def _status_update(self):
+            pass
+
+        async def _worker_command_close_env(self):
+            # The worker is ready to be closed
+            self._fut_manager_task_completed.set_result(True)
+            return True, ""
+
+        async def _confirm_re_worker_exit(self):
+            self._environment_exists = False
+            self._environment_generation += 1
+            # The loss of the environment is processed while waiting for the confirmation
+            self._environment_generation += 1
+            self._manager_state = MState(state)
+            self._environment_exists = env_exists
+            return False, "RE Worker failed to exit (no confirmation)"
+
+    async def run_test():
+        manager = _Manager()
+        manager._loop = asyncio.get_running_loop()
+        return manager, await manager._stop_re_worker_task()
+
+    manager, (success, err_msg) = asyncio.run(run_test())
+
+    assert success is False
+    assert "interrupted" in err_msg
+    assert manager._manager_state == MState(state)
+    assert manager._environment_exists is env_exists
+    assert manager._running_task_uid == "task-uid-1"
+
+
 def _create_plan_report_stub(*, plan_report, worker_alive=True):
     """
     Create a stub replacing RE Manager for testing ``_process_plan_report``. The real implementations
@@ -2474,3 +2537,67 @@ def test_periodic_worker_state_request_destroy_during_request(fast_sleep, state,
     assert manager.n_requests == 1
     expected_msgs = ["RE Worker environment was destroyed"] if state == "paused" else []
     assert manager._plan_queue.item_stopped_msgs == expected_msgs
+
+
+@pytest.mark.parametrize("env_state", ["idle", "closing"])
+def test_periodic_worker_state_request_creating_environment_repeated(fast_sleep, monkeypatch, env_state):
+    """
+    ``_periodic_worker_state_request``: the worker is polled repeatedly while RE Manager remains
+    in 'creating_environment' state after the pending operation is completed (e.g. the task that
+    is opening the environment is waiting for the worker to confirm the exit after the failure to
+    load startup code). The completed operation must not be completed again (no exceptions).
+    """
+    from bluesky_queueserver.manager import manager as manager_module
+    from bluesky_queueserver.manager.manager import MState
+
+    errors = []
+    monkeypatch.setattr(manager_module.logger, "exception", lambda *args, **kwargs: errors.append(args))
+
+    class _Manager:
+        _is_worker_expected = RunEngineManager._is_worker_expected
+        _use_ipython_kernel = False
+        _worker_state_info = None
+
+        def __init__(self):
+            self._manager_state = MState.CREATING_ENVIRONMENT
+            self._environment_exists = False
+            self._loop = asyncio.get_running_loop()
+            self._exec_loop_deactivated_event = asyncio.Event()
+            self._exec_loop_deactivated_event.set()
+            self._fut_manager_task_completed = self._loop.create_future()
+            self.n_requests = 0
+
+        def _status_update(self):
+            pass
+
+        async def _worker_request_state(self):
+            self.n_requests += 1
+            ws = {
+                "re_state": "idle",
+                "plans_and_devices_list_updated": False,
+                "completed_tasks_available": False,
+                "unexpected_shutdown": env_state == "closing",
+                "re_report_available": False,
+                "ip_kernel_captured": False,
+                "environment_state": env_state,
+            }
+            return ws, ""
+
+    async def run_test():
+        manager = _Manager()
+        task = asyncio.create_task(RunEngineManager._periodic_worker_state_request(manager))
+        try:
+            for _ in range(1000):
+                await asyncio.sleep(0)
+                if manager.n_requests >= 5:
+                    break
+            assert not task.done()
+        finally:
+            task.cancel()
+        return manager
+
+    manager = asyncio.run(run_test())
+
+    assert manager.n_requests >= 5
+    assert manager._fut_manager_task_completed.result() is (env_state == "idle")
+    assert errors == []

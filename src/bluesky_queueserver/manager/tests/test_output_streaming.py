@@ -479,6 +479,76 @@ def test_push_info_to_msg_queue_1(zmq_encoding):
     ttime.sleep(1)
 
 
+# fmt: off
+@pytest.mark.parametrize("n_msgs, keep_writing", [
+    (0, False),
+    (1, False),
+    (500, False),
+    (100, True),
+])
+# fmt: on
+def test_PublishZMQStreamOutput_finish(n_msgs, keep_writing):
+    """
+    ``PublishZMQStreamOutput.finish()``: the messages remaining in the queue are published
+    before the thread exits. The function returns once the queue is empty or after timeout
+    if the messages are continuously added to the queue (``keep_writing=True``).
+    """
+    zmq_port = 61225  # Arbitrary port
+    timeout = 1
+
+    msg_queue = queue.Queue()
+    pco = PublishZMQStreamOutput(
+        msg_queue=msg_queue, console_output_on=False, zmq_publish_addr=f"tcp://*:{zmq_port}"
+    )
+
+    rm = ReceiveConsoleOutput(zmq_subscribe_addr=f"tcp://localhost:{zmq_port}", timeout=1000)
+    rm.subscribe()
+    ttime.sleep(1)  # Important when executed on CI
+
+    stop_writing = threading.Event()
+
+    def writer():
+        while not stop_writing.is_set():
+            msg_queue.put({"channel": "console", "time": ttime.time(), "msg": "extra\n"})
+            ttime.sleep(0.01)
+
+    try:
+        pco.start()
+        for n in range(n_msgs):
+            msg_queue.put({"channel": "console", "time": ttime.time(), "msg": f"message {n}\n"})
+        if keep_writing:
+            threading.Thread(target=writer, daemon=True).start()
+
+        t0 = ttime.monotonic()
+        pco.finish(timeout=timeout)
+        dt = ttime.monotonic() - t0
+    finally:
+        stop_writing.set()
+
+    assert not pco._thread_conn.is_alive()
+    if keep_writing:
+        assert dt >= timeout
+        assert dt < timeout + 1
+    else:
+        assert dt < timeout
+        assert msg_queue.empty()
+
+    msgs = []
+    try:
+        while True:
+            msgs.append(rm.recv()["msg"])
+    except TimeoutError:
+        pass
+    rm.unsubscribe()
+
+    msgs = [_ for _ in msgs if _.startswith("message")]
+    assert msgs == [f"message {n}\n" for n in range(n_msgs)]
+
+    # Repeated calls are ignored
+    pco.finish()
+    pco.stop()
+
+
 def test_setup_log_streaming_1():
     """
     Test for ``setup_log_streaming``: the handler is attached to the root logger, messages from

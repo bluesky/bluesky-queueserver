@@ -321,6 +321,8 @@ class PublishZMQStreamOutput:
         name="RE Console Output Publisher",
     ):
         self._thread_running = False  # Set True to exit the thread
+        self._thread_conn = None
+        self._finish_deadline = None  # Set when 'finish()' is called
         self._thread_name = name
         self._msg_queue = msg_queue
         self._polling_timeout = 0.1  # in sec.
@@ -369,6 +371,32 @@ class PublishZMQStreamOutput:
         """
         self._thread_running = False
 
+    def finish(self, timeout=2):
+        """
+        Publish the messages remaining in the queue, stop the thread and close 0MQ socket.
+        Call before the program exits: the thread is a daemon and the remaining messages
+        (the last messages printed by the program) are lost if the thread is not finished.
+        The function returns as soon as the queue is empty. Publishing of the remaining
+        messages is limited by ``timeout``.
+
+        Parameters
+        ----------
+        timeout : float
+            Maximum time (in seconds) for publishing the remaining messages.
+        """
+        thread = self._thread_conn
+        if (thread is not None) and thread.is_alive():
+            self._finish_deadline = ttime.monotonic() + timeout
+            thread.join(timeout + 1)
+        self._thread_running = False
+        # Closing the socket and the context ensures that the published messages are sent.
+        if self._socket:
+            self._socket.close(linger=int(timeout * 1000))
+            self._socket = None
+        if self._context:
+            self._context.term()
+            self._context = None
+
     def __del__(self):
         self.stop()
         if self._socket:
@@ -390,10 +418,16 @@ class PublishZMQStreamOutput:
             try:
                 msg = self._msg_queue.get(block=True, timeout=self._polling_timeout)
                 self._publish(msg)
+            except queue.Empty:
+                # All messages are published
+                if self._finish_deadline is not None:
+                    break
             except Exception:
                 pass
 
             if not self._thread_running:  # Exit thread
+                break
+            if (self._finish_deadline is not None) and (ttime.monotonic() > self._finish_deadline):
                 break
 
     def _publish(self, payload):

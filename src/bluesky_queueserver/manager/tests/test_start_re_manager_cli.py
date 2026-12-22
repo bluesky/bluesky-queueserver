@@ -170,6 +170,8 @@ logging.getLogger("some_external_module").warning({marker_root_logger!r})
         assert "RE Environment is ready" in collected_stdout
         # The last message printed by the worker process before it exits
         assert "Run Engine environment was closed successfully" in collected_stdout
+        # The last message printed by the main process before it exits
+        assert collected_stdout.strip().splitlines()[-1].endswith("RE Watchdog is stopped")
         # Logging by the root logger handler in the worker
         assert marker_root_logger in collected_stdout
         # Printing from live table

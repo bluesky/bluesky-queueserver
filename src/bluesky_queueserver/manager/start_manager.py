@@ -1031,3 +1031,6 @@ def start_manager():
         logger.info("The program was manually stopped")
     except Exception as ex:
         logger.exception(ex)
+    finally:
+        # Print and publish the remaining messages (the publishing thread is a daemon).
+        stream_publisher.finish()

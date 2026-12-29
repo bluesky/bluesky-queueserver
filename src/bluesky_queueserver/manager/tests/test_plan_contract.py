@@ -618,7 +618,10 @@ def contract_recipe(
         )["item"]
         _request("queue_start")
         expected = len(history) + offset
-        assert wait_for_condition(time=15, condition=lambda status, n=expected: status["items_in_history"] == n)
+        assert wait_for_condition(
+            time=15,
+            condition=lambda s, n=expected: s["items_in_history"] == n and s["manager_state"] == "idle",
+        )
         executed = _request("history_get")["items"][-1]
         assert executed["item_uid"] == added["item_uid"]
         result = executed["result"]

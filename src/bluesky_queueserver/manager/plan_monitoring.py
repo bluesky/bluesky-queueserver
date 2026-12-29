@@ -25,7 +25,7 @@ class RunList:
         self._list_changed = False
         self._enabled = False
 
-    def enable(self, *, item_uid=None):
+    def enable(self, *, item_uid: str):
         """Enable collection for a new queue item."""
         with self._lock:
             self._run_list.clear()

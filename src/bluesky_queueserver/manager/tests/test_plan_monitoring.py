@@ -70,7 +70,7 @@ def test_RunList_1():
     assert run_list.is_changed() is False
     assert run_list.get_run_list() == []
 
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
 
     # Add one object
     run_list.add_run(uid=uids[0], scan_id=scan_ids[0], plan_name=plan_names[0])
@@ -123,7 +123,7 @@ def test_RunList_2():
     assert run_list.get_run_list() == []
 
     assert run_list.is_enabled() is False
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     assert run_list.is_enabled() is True
 
     # List is enabled, add one run
@@ -172,7 +172,7 @@ def test_CallbackRegisterRun_1(scan_id):
     Basic test: ``CallbackRegisterRun`` class.
     """
     run_list = RunList()
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     cb = CallbackRegisterRun(run_list=run_list)
     uid = str(uuid.uuid4())
 
@@ -205,7 +205,7 @@ def test_CallbackRegisterRun_2(plan_name, plan_name_expected):
     Non-string values are converted to ``str`` (or set to ``None`` if conversion fails).
     """
     run_list = RunList()
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     cb = CallbackRegisterRun(run_list=run_list)
     uid = str(uuid.uuid4())
 

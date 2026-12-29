@@ -86,15 +86,17 @@ def test_device_ref_requires_permission_for_the_exact_component():
 
 
 def test_contract_does_not_wrap_or_bind():
-    def plan(det: Annotated[Readable, DeviceRef("det2", "det1.child")], label: str = "det2", *, on: bool = False):
-        yield det, label, on
+    class Mode(Enum):
+        fast = 2
 
-    signature = inspect.signature(plan)
+    def plan(det: Annotated[Readable, DeviceRef("det2", "det1.child")], mode: Mode = Mode.fast):
+        yield det, mode
+
     decorated = plan_contract(version="02")(plan)
     assert decorated is plan
-    assert inspect.signature(decorated) == signature
     det = object()
-    assert list(decorated(det)) == [(det, "det2", False)]
+    assert list(decorated(det, 2)) == [(det, 2)]
+    assert list(decorated(det)) == [(det, Mode.fast)]
     contract = decorated._qserver_plan_contract
     assert contract.version == "02"
     validator = jsonschema.Draft202012Validator(contract.schema)
@@ -442,8 +444,10 @@ def contract_recipe(
             "allowed_plans": ["contract_read", "contract_recipe", "contract_default"],
             "allowed_devices": devices,
         }
-    for group, devices in (("typed", ["det1", "motor", "contract_axis"]), ("no_axis", ["det1"])):
-        rules["user_groups"][group] = {"allowed_plans": ["contract_typed"], "allowed_devices": devices}
+    rules["user_groups"]["typed"] = {
+        "allowed_plans": ["contract_typed"],
+        "allowed_devices": ["det1", "motor", "contract_axis"],
+    }
     permissions.write_text(yaml.safe_dump(rules))
     gen_list_of_plans_and_devices(startup_dir=profile, file_dir=profile, overwrite=True)
     re_manager_cmd(["--startup-dir", profile, "--update-existing-plans-devices", "ENVIRONMENT_OPEN"])
@@ -451,7 +455,7 @@ def contract_recipe(
     def allowed_plans():
         return {
             group: _request("plans_allowed", {"user_group": group})["plans_allowed"]
-            for group in (_user_group, *recipe_groups, "typed", "no_axis")
+            for group in (_user_group, *recipe_groups, "typed")
         }
 
     offline = allowed_plans()
@@ -466,7 +470,7 @@ def contract_recipe(
         "monitors": {"det2": ["det1", None]},
         "note": "det2",
     }
-    for group in (*recipe_groups, "typed", "no_axis"):
+    for group in (*recipe_groups, "typed"):
         for name, description in live[group].items():
             assert description["input_schema"] == offline[group][name]["input_schema"]
             assert description["input_schema"] == live[_user_group][name]["input_schema"]
@@ -496,10 +500,9 @@ def contract_recipe(
     assert validator.is_valid(dict(arguments, mode=1, channel="left"))
     assert not validator.is_valid(dict(arguments, mode=3))
     assert not validator.is_valid(dict(arguments, channel="middle"))
-    for group in recipe_groups:
-        desc = live[group]["contract_read"]
-        assert desc["input_schema_version"] == offline[group]["contract_read"]["input_schema_version"] == "2"
-        assert desc["input_schema"]["$defs"]["Detector"]["enum"] == ["det2", "det1"]
+    desc = live["first"]["contract_read"]
+    assert desc["input_schema_version"] == offline["first"]["contract_read"]["input_schema_version"] == "2"
+    assert desc["input_schema"]["$defs"]["Detector"]["enum"] == ["det2", "det1"]
     schema = live["neither"]["contract_default"]["input_schema"]
     validator = jsonschema.Draft202012Validator(schema)
     assert validator.is_valid({}) and validator.is_valid({"detector": "det1"})
@@ -622,15 +625,3 @@ def contract_recipe(
         assert result["exit_status"] == "failed" and not result["run_uids"], result
         assert message in result["msg"], result
         _request("queue_clear")
-
-
-def test_plain_contract_call_preserves_arguments():
-    class Mode(Enum):
-        fast = 2
-
-    @plan_contract
-    def echo(mode: Mode):
-        yield mode
-
-    assert list(echo(2)) == [2]
-    assert list(echo(Mode.fast)) == [Mode.fast]

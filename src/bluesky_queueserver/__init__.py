@@ -15,6 +15,7 @@ from .manager.output_streaming import (  # noqa: E402, F401
     ReceiveSystemInfo,
     ReceiveSystemInfoAsync,
 )
+from .manager.plan_contract import DeviceRef, plan_contract  # noqa: E402, F401
 from .manager.profile_ops import (
     bind_plan_arguments,  # noqa: E402, F401
     construct_parameters,  # noqa: E402, F401

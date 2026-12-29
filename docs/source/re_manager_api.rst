@@ -413,6 +413,10 @@ Returns       **success**: *boolean*
               **plans_allowed**: *dict*
                   the dictionary that contains information on the allowed plans.
                   Dictionary keys are plan names.
+                  Contracted plans include an :ref:`input schema <plan_input_schema>`
+                  (``input_schema``), identical for every group that can see the plan.
+                  ``input_schema_version``, if present, is an author-supplied label, not a
+                  queue item field or cache key. Use ``plans_allowed_uid`` to detect changes.
 
               **plans_allowed_uid**: *str* or *None*
                   UID of the list of allowed plans, *None* if the request fails.

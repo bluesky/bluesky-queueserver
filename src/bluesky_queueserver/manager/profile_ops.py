@@ -1030,15 +1030,43 @@ def prepare_plan(plan, *, plans_in_nspace, devices_in_nspace, allowed_plans, all
         success = False
         err_msg = f"Plan '{plan_name}' is not allowed or does not exist"
 
-    # Map names to parameter descriptions
-    param_descriptions = {_["name"]: _ for _ in group_plans[plan_name]["parameters"]}
-    for p_name in bound_args.arguments:
-        value = bound_args.arguments[p_name]
-        # Fetch parameter description ({} if parameter is not found)
-        pp = param_descriptions.get(p_name, {})
-        bound_args.arguments[p_name] = process_parameter_value(
-            value, pp, items_in_nspace, group_plans, group_devices, nspace
-        )
+    contract = getattr(plan_func, "_qserver_plan_contract", None)
+    if contract is not None:
+
+        def resolve_device(device_type, key):
+            # DeviceRef accepts exact published paths, including children beneath an excluded parent.
+            components = iter(key.split("."))
+            root = next(components)
+            try:
+                node = group_devices[root]
+                for component in components:
+                    node = node["components"][component]
+            except KeyError:
+                raise ValueError(f"Device {key!r} is not permitted for this field") from None
+            if node.get("excluded", False):
+                raise ValueError(f"Device {key!r} is not permitted for this field")
+            if nspace is not None and root not in nspace:
+                raise ValueError(f"Device {key!r} is no longer available")
+            obj = _get_nspace_object(key, objects_in_nspace=devices_in_nspace, nspace=nspace)
+            if not is_device(obj) or not isinstance(obj, device_type):
+                raise ValueError(f"Device {key!r} is not an available {device_type.__name__} device")
+            return obj
+
+        inputs = contract.model.model_validate(bound_args.arguments, context={"resolve_device": resolve_device})
+        # Replace only caller-supplied arguments with validated Python values.
+        # Leave omitted arguments out so the plan uses its own defaults.
+        for name in bound_args.arguments:
+            bound_args.arguments[name] = getattr(inputs, name)
+
+    else:
+        param_descriptions = {p["name"]: p for p in group_plans[plan_name]["parameters"]}
+        for p_name in bound_args.arguments:
+            value = bound_args.arguments[p_name]
+            # Fetch parameter description ({} if parameter is not found)
+            pp = param_descriptions.get(p_name, {})
+            bound_args.arguments[p_name] = process_parameter_value(
+                value, pp, items_in_nspace, group_plans, group_devices, nspace
+            )
 
     for p_name in default_params:
         value = default_params[p_name]
@@ -2595,17 +2623,17 @@ def validate_plan(plan, *, allowed_plans, allowed_devices):
                 raise Exception(msg)
 
             plan_description = allowed_plans[plan_name]
-            # Plan description should contain only allowed plans and devices as parameters at
-            #   this point. But run the filtering again just in case.
-            plan_description = filter_plan_description(
-                plan_description, allowed_plans=allowed_plans, allowed_devices=allowed_devices
-            )
-            param_list = plan_description["parameters"]
-
-            call_args = plan.get("args", {})
+            call_args = plan.get("args", [])
             call_kwargs = plan.get("kwargs", {})
-
-            _validate_plan_parameters(param_list=param_list, call_args=call_args, call_kwargs=call_kwargs)
+            if plan_description.get("properties", {}).get("is_plan_contract") is True:
+                bind_plan_arguments(plan_args=call_args, plan_kwargs=call_kwargs, plan_parameters=plan_description)
+            else:
+                filtered = filter_plan_description(
+                    {"parameters": plan_description["parameters"]},
+                    allowed_plans=allowed_plans,
+                    allowed_devices=allowed_devices,
+                )
+                _validate_plan_parameters(filtered["parameters"], call_args, call_kwargs)
 
         # Check if supplied plan metadata is a dictionary or a list of dictionaries.
         if "meta" in plan:
@@ -2652,6 +2680,13 @@ def bind_plan_arguments(*, plan_args, plan_kwargs, plan_parameters):
     """
     param_list = copy.deepcopy(plan_parameters["parameters"])
     parameters = construct_parameters(param_list)
+    if plan_parameters.get("properties", {}).get("is_plan_contract") is True:
+        # Handle non-required parameters where we are missing the default argument.
+        # E.g. ``def custom_count(detector=det1)`` where ``det1`` is a live, default object.
+        required = plan_parameters["input_schema"].get("required", ())
+        parameters = [
+            p.replace(default=None) if p.default is p.empty and p.name not in required else p for p in parameters
+        ]
     # Create signature based on the list of parameters
     sig = inspect.Signature(parameters)
     # Verify the list of parameters based on signature.
@@ -2782,6 +2817,8 @@ def _process_plan(plan, *, existing_devices, existing_plans):
         {
             "name": <plan name>,  # REQUIRED
             "module": <module name>,  # whenever available
+            "input_schema": <JSON Schema for keyword arguments>,  # only for @plan_contract
+            "input_schema_version": <author-supplied string>,  # only if declared
             "description": <plan description (multiline text)>,
             "properties": {  # REQUIRED, may be empty
                 "is_generator": <boolean that indicates if this is a generator function>
@@ -3080,6 +3117,14 @@ def _process_plan(plan, *, existing_devices, existing_plans):
     try:
         # Properties
         ret["properties"]["is_generator"] = inspect.isgeneratorfunction(plan) or inspect.isgenerator(plan)
+        contract = getattr(plan, "_qserver_plan_contract", None)
+        if contract is not None:
+            if param_annotation is not None:
+                raise ValueError("plan_contract and parameter_annotation_decorator cannot be combined")
+            ret["properties"]["is_plan_contract"] = True
+            ret["input_schema"] = copy.deepcopy(contract.schema)
+            if contract.version is not None:
+                ret["input_schema_version"] = contract.version
 
         # Plan description
         desc = None
@@ -3103,7 +3148,11 @@ def _process_plan(plan, *, existing_devices, existing_plans):
             desc, annotation, default = None, None, None
             vmin, vmax, step = None, None, None
             default_defined_in_decorator = False
-            if use_custom and (p.name in param_annotation["parameters"]):
+            if contract is not None:
+                # The manager checks the call signature; the worker binds all contracted values.
+                annotation = {"type": "typing.Any"}
+                working_dict.update(convert_device_names=False, convert_plan_names=False)
+            elif use_custom and (p.name in param_annotation["parameters"]):
                 desc = param_annotation["parameters"][p.name].get("description", None)
 
                 # Copy 'convert_plan_names' and 'convert_device_names' if they exist
@@ -3168,7 +3217,10 @@ def _process_plan(plan, *, existing_devices, existing_plans):
                 )
             if not default and (p.default is not inspect.Parameter.empty):
                 try:
-                    default = convert_expression_to_string(p.default, expression_role="default value")
+                    if contract is None:
+                        default = convert_expression_to_string(p.default, expression_role="default value")
+                    elif "default" in (field := contract.schema["properties"][p.name]):
+                        default = convert_expression_to_string(field["default"], expression_role="default value")
                 except Exception as ex:
                     raise ValueError(f"Parameter '{p.name}': {ex}") from ex
 

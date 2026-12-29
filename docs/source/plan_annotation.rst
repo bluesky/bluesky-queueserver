@@ -23,9 +23,8 @@ scripts or RE Worker namespace. Plan representations can also be downloaded by
 client applications (:ref:`method_plans_allowed` 0MQ API) and used to validate
 plan parameters before the plans are submitted to the server. For details on plan
 parameter validation see :ref:`plan_validation`.
-Client applications may also use items such as text descriptions, type annotations,
-default values and ranges for generating or annotating user interfaces, such as
-GUI forms for plan parameters.
+Client applications may use parameter descriptions, type annotations, defaults,
+and ranges to build plan editors.
 
 In this manual, the elements of a plan (Python function) header, docstring and
 the parameters of the optional ``parameter_annotation_decorator`` that are used
@@ -34,7 +33,7 @@ for generating plan representations are referred as **plan annotation**.
 All elements in plan annotations are optional. But properly annotating plans may be
 beneficial if features such as parameter validation or automated user interface generation
 are needed. For example in cases when users are manually entering plan parameter
-values in Qt or web forms, it is preferable to detect errors
+values in a Qt or web client, it is preferable to detect errors
 at the time when the plans are submitted to the queue and reject plans as opposed
 to waiting for plans to fail when they are sent for execution.
 
@@ -81,6 +80,75 @@ and should be used only when necessary.
   When a plan is executed in IPython environment, it behaves as a regular Python
   generator function. Only the default values defined in the plan header are used.
   Any elements defined in ``parameter_annotation_decorator`` are ignored.
+
+
+.. _plan_input_schema:
+
+Publishing a plan input schema
+------------------------------
+
+Use ``@plan_contract`` to publish a JSON Schema for a plan's keyword arguments.
+The worker uses the same Pydantic v2 model to validate inputs. Declare parameter
+names and defaults on the plan signature; all parameters must accept keyword
+arguments. Use this decorator instead of ``parameter_annotation_decorator``,
+not alongside it. Direct Python calls are unchanged.
+
+.. code-block:: python
+
+    from typing import Annotated
+    from bluesky import plans as bp
+    from bluesky.protocols import Readable
+    from bluesky_queueserver import DeviceRef, plan_contract
+    from pydantic import Field
+
+    @plan_contract(version="2")
+    def count_selected(
+        detector: Annotated[Readable, DeviceRef("det1", "det2")],
+        num: Annotated[int, Field(ge=1, le=10, title="Number of readings")] = 1,
+    ):
+        return (yield from bp.count([detector], num=num))
+
+A client reads ``plans_allowed["count_selected"]["input_schema"]`` and submits
+``{"detector": "det1", "num": 3}`` as the queue item's ``kwargs``. The item
+stores the name; the worker passes the live detector to the plan. Pydantic
+handles the other values, including numeric constraints, ``Literal`` choices,
+and conversion of a submitted enum value to its Python member.
+
+``DeviceRef("det1", "det2")`` publishes those names as a string enum in the
+declared order. **Every group that can see the plan sees the same names.** The
+enum is not a permission check or an inventory. ``DeviceRef()`` publishes a
+string without an enum. Both mark the field with ``x-queueserver-device: true``.
+The worker checks the selected name against the group's permissions and the live
+object against the annotated class or runtime-checkable protocol. Unmarked
+strings are never looked up as devices.
+
+Device references also work inside models and collections:
+
+.. code-block:: python
+
+    from pydantic import BaseModel
+
+    class Step(BaseModel):
+        detector: Annotated[Readable, DeviceRef("det1", "det2")]
+        readings: int = 1
+
+    @plan_contract
+    def recipe(steps: list[Step]):
+        for step in steps:
+            yield from bp.count([step.detector], num=step.readings)
+
+Submit ``{"steps": [{"detector": "det1"}, {"detector": "det2", "readings": 3}]}``.
+Each ``Step`` receives its live detector. If the second selection is denied,
+the worker reports ``steps.1.detector`` before the plan starts. Use a concrete
+collection such as ``list`` for this guarantee; Pydantic checks a lazy
+``Iterable`` as it is consumed. Clients should read the entire schema so that
+references into ``$defs`` resolve.
+
+To use a default, omit the key rather than sending ``null``. For example, with
+``detector: Annotated[Readable, DeviceRef()] = det1``, omission uses the plan's
+live ``det1`` object even if the caller may not explicitly select ``"det1"``.
+A live default need not appear in the schema. Inside a Pydantic model, omitted
+fields use the model's own defaults and factories.
 
 
 .. _plans_without_annotation:

@@ -20,15 +20,18 @@ class RunList:
 
     def __init__(self):
         self._run_list = []
+        self._item_uid = None
         self._lock = threading.Lock()
         self._list_changed = False
         self._enabled = False
 
-    def enable(self):
-        """
-        Enable collection of runs.
-        """
-        self._enabled = True
+    def enable(self, *, item_uid=None):
+        """Enable collection for a new queue item."""
+        with self._lock:
+            self._run_list.clear()
+            self._item_uid = item_uid
+            self._list_changed = True
+            self._enabled = True
 
     def disable(self):
         """
@@ -77,12 +80,15 @@ class RunList:
         """
         return self._list_changed
 
-    def clear(self):
+    def clear(self, *, disable=False):
         """
         Clears the list of runs.
         """
         with self._lock:
             self._run_list.clear()
+            self._item_uid = None
+            if disable:
+                self._enabled = False
             self._list_changed = True
 
     def add_run(self, *, uid: str, scan_id: int | None, plan_name: str | None):
@@ -98,10 +104,9 @@ class RunList:
         plan_name : str or None
             Name of the plan (from the start document).
         """
-        if not self._enabled:
-            return
-
         with self._lock:
+            if not self._enabled:
+                return
             self._run_list.append(
                 {"uid": uid, "scan_id": scan_id, "plan_name": plan_name, "is_open": True, "exit_status": None}
             )
@@ -118,10 +123,9 @@ class RunList:
         exit_status : str
             exit status of the run (Bluesky run exit status as returned in 'stop' document).
         """
-        if not self._enabled:
-            return
-
         with self._lock:
+            if not self._enabled:
+                return
             run = None
             # 'reversed' - if a plan sequentially opens/closes many runs, the open run is much more
             #   likely to be at the end of the list.
@@ -148,11 +152,15 @@ class RunList:
         clear_state : boolean
             indicates if the state of the list should be cleared.
         """
+        return self.get_snapshot(clear_state=clear_state)["run_list"]
+
+    def get_snapshot(self, *, clear_state=False):
+        """Return runs and their queue item owner from the same collection interval."""
         with self._lock:
             run_list_copy = copy.deepcopy(self._run_list)
             if clear_state:
                 self._list_changed = False
-            return run_list_copy
+            return {"item_uid": self._item_uid, "run_list": run_list_copy}
 
     def get_uids(self):
         """

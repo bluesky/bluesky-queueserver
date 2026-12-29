@@ -301,7 +301,7 @@ class RunEngineWorker(Process):
 
             if exec_option == ExecOption.NEW:
                 func = self._generate_new_plan(parameters)
-                self._active_run_list.enable()
+                self._active_run_list.enable(item_uid=parameters["item_uid"])
             elif exec_option in plan_continue_options:
                 func = self._generate_continued_plan(parameters)
             else:
@@ -351,8 +351,7 @@ class RunEngineWorker(Process):
                 self._re_report["re_state"] = self.re_state
 
                 # Clear the list of active runs
-                self._active_run_list.clear()
-                self._active_run_list.disable()
+                self._active_run_list.clear(disable=True)
 
                 logger.info("The plan was exited. Plan state: %s", self._re_report["plan_state"])
 
@@ -386,8 +385,7 @@ class RunEngineWorker(Process):
                     self._running_plan_exec_state = PlanExecState.COMPLETED
 
                     # Clear the list of active runs (don't clean the list for the paused plan).
-                    self._active_run_list.clear()
-                    self._active_run_list.disable()
+                    self._active_run_list.clear(disable=True)
                     logger.error("The plan failed: %s", self._re_report["err_msg"])
 
                 # Include RE state
@@ -431,8 +429,7 @@ class RunEngineWorker(Process):
             }
 
         self._running_plan_exec_state = PlanExecState.COMPLETED
-        self._active_run_list.clear()
-        self._active_run_list.disable()
+        self._active_run_list.clear(disable=True)
 
         logger.debug(f"Plan was completed outside RE Manager. Plan state: {plan_state!r}. Report was generated.")
 
@@ -986,7 +983,7 @@ class RunEngineWorker(Process):
         the state of the list is checked first (`re_report` field `run_list_updated`)
         and update is loaded only if updates exist (`run_list_updated` is True).
         """
-        msg_out = {"run_list": self._active_run_list.get_run_list(clear_state=True)}
+        msg_out = self._active_run_list.get_snapshot(clear_state=True)
         return msg_out
 
     def _request_task_results_handler(self):

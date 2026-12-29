@@ -1562,6 +1562,7 @@ def test_ip_kernel_unexpected_shutdown_01(re_manager, ip_kernel_simple_client, o
         resp, _ = zmq_request("re_runs")
         assert resp["success"] is True
         assert resp["run_list"] == []
+        assert resp["item_uid"] is None
 
     # The environment can be opened and closed again
     resp, _ = zmq_request("environment_open")

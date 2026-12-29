@@ -116,6 +116,7 @@ def test_worker_unexpected_exit_02_plan(re_manager):  # noqa: F811
     resp, _ = zmq_request("re_runs")
     assert resp["success"] is True, f"resp={resp}"
     assert len(resp["run_list"]) == 1
+    assert resp["item_uid"] == status["running_item_uid"]
     run_list_uid = resp["run_list_uid"]
 
     resp, _ = zmq_request("script_upload", params={"script": _script_kill_worker, "run_in_background": True})
@@ -145,6 +146,7 @@ def test_worker_unexpected_exit_02_plan(re_manager):  # noqa: F811
     resp, _ = zmq_request("re_runs")
     assert resp["success"] is True, f"resp={resp}"
     assert resp["run_list"] == []
+    assert resp["item_uid"] is None
     assert resp["run_list_uid"] != run_list_uid
     assert status["run_list_uid"] == resp["run_list_uid"]
 
@@ -592,7 +594,7 @@ def test_kill_re_worker_task_cleanup(fast_sleep, plan_running):
     assert manager.n_autostart_disable == (1 if plan_running else 0)
     assert manager.n_queue_stop_deactivate == 1
     assert manager._task_results.cleared is True
-    assert manager._re_run_list == []
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
     assert manager._environment_generation == 1
 
     params = manager._plan_queue.item_stopped_params
@@ -663,8 +665,8 @@ def _create_manager_stub(*, env_open, failing_step=None):
         def __init__(self):
             self.item_stopped_params = None
 
-        def is_item_running(self):
-            return env_open
+        def get_running_item_info(self):
+            return {"item_uid": "item-uid-1"} if env_open else {}
 
         async def set_processed_item_as_stopped(self, **kwargs):
             self.item_stopped_params = kwargs
@@ -692,13 +694,16 @@ def _create_manager_stub(*, env_open, failing_step=None):
                 self._manager_state = MState.EXECUTING_QUEUE
                 self._environment_exists = True
                 self._worker_state_info = {"re_state": "running"}
-                self._re_run_list = [{"uid": "run-uid-1", "scan_id": 1}]
+                self._re_run_snapshot = {
+                    "item_uid": "item-uid-1",
+                    "run_list": [{"uid": "run-uid-1", "scan_id": 1}],
+                }
                 self._running_task_uid = "task-uid-1"
             else:
                 self._manager_state = MState.CREATING_ENVIRONMENT
                 self._environment_exists = False
                 self._worker_state_info = None
-                self._re_run_list = []
+                self._re_run_snapshot = {"item_uid": None, "run_list": []}
                 self._running_task_uid = None
 
             self._re_run_list_uid = "run-list-uid-1"
@@ -786,7 +791,7 @@ def test_handle_worker_unexpected_exit_failure(env_open, failing_step):
     assert params["scan_ids"] == ([1] if env_open else [])
 
     # The run list is cleared
-    assert manager._re_run_list == []
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
 
     # The last status update is published after the state is restored
     assert manager.status_updates[-1] == (MState.IDLE, False)
@@ -796,7 +801,7 @@ def test_handle_worker_unexpected_exit_failure(env_open, failing_step):
 def test_handle_worker_unexpected_exit_autostart_and_run_list(env_open):
     """
     ``_handle_worker_unexpected_exit``: autostart is disabled only if a plan was running. The run list
-    is cleared and its UID is changed only if the list was not empty.
+    is cleared and its UID is changed if the snapshot had an owner or contained runs.
     """
     from bluesky_queueserver.manager.manager import MState
 
@@ -805,9 +810,45 @@ def test_handle_worker_unexpected_exit_autostart_and_run_list(env_open):
 
     assert manager._manager_state == MState.IDLE
     assert manager.n_autostart_disable == (1 if env_open else 0)
-    assert manager._re_run_list == []
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
     assert (manager._re_run_list_uid != "run-list-uid-1") is env_open
     assert manager._environment_generation == 1
+
+
+@pytest.mark.parametrize("stale_owner", [True, False])
+def test_worker_loss_stale_or_empty_snapshot(stale_owner):
+    manager = _create_manager_stub(env_open=True)
+    if stale_owner:
+        manager._re_run_snapshot["item_uid"] = "previous-item"
+    else:
+        manager._re_run_snapshot["run_list"] = []
+
+    asyncio.run(manager._handle_worker_unexpected_exit())
+
+    params = manager._plan_queue.item_stopped_params
+    assert params["run_uids"] == []
+    assert params["scan_ids"] == []
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
+    assert manager._re_run_list_uid != "run-list-uid-1"
+
+
+def test_run_list_reply_after_worker_loss():
+    manager = _create_manager_stub(env_open=True)
+
+    cleared_uid = None
+
+    async def request_run_list():
+        nonlocal cleared_uid
+        old_snapshot = manager._re_run_snapshot
+        await manager._handle_worker_unexpected_exit()
+        cleared_uid = manager._re_run_list_uid
+        manager._environment_exists = True  # A replacement worker has opened before the reply arrives.
+        return old_snapshot, ""
+
+    manager._worker_request_run_list = request_run_list
+    asyncio.run(RunEngineManager._download_run_list(manager, manager._environment_generation))
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
+    assert manager._re_run_list_uid == cleared_uid
 
 
 def test_periodic_worker_state_request_handler_error(fast_sleep):
@@ -1968,6 +2009,9 @@ def _create_shutdown_stub(*, state, item_running, report_available=False, failin
         def is_item_running(self):
             return self.item_running
 
+        def get_running_item_info(self):
+            return {"item_uid": "item-uid-1"} if self.item_running else {}
+
         async def set_processed_item_as_stopped(self, **kwargs):
             if self.item_running:
                 self.manager.steps.append("item_stopped")
@@ -1994,7 +2038,10 @@ def _create_shutdown_stub(*, state, item_running, report_available=False, failin
             self._environment_exists = True
             self._environment_generation = 0
             self._worker_state_info = {"re_state": "idle"}
-            self._re_run_list = [{"uid": "run-uid-1", "scan_id": 1}] if item_running else []
+            self._re_run_snapshot = {
+                "item_uid": "item-uid-1" if item_running else None,
+                "run_list": [{"uid": "run-uid-1", "scan_id": 1}] if item_running else [],
+            }
             self._re_run_list_uid = "run-list-uid-1"
             self._running_task_uid = "task-uid-1" if state == "executing_task" else None
             self._re_pause_pending = True
@@ -2132,7 +2179,7 @@ def test_worker_unexpected_shutdown(state, item_running):
     assert manager._worker_state_info is None
     assert manager._running_task_uid is None
     assert manager._re_pause_pending is False
-    assert manager._re_run_list == []
+    assert manager._re_run_snapshot == {"item_uid": None, "run_list": []}
 
     # The requests (e.g. to open the environment) are not accepted until the cleanup is completed
     assert set(manager.states) == {"destroying_environment"}
@@ -2415,8 +2462,8 @@ def test_periodic_worker_state_request_destroy_during_request(fast_sleep, state,
             self.item_running = state == "paused"
             self.item_stopped_msgs = []
 
-        def is_item_running(self):
-            return self.item_running
+        def get_running_item_info(self):
+            return {"item_uid": "item-uid-1"} if self.item_running else {}
 
         async def set_processed_item_as_stopped(self, *, err_msg, **kwargs):
             if self.item_running:
@@ -2440,7 +2487,7 @@ def test_periodic_worker_state_request_destroy_during_request(fast_sleep, state,
             self._environment_exists = True
             self._environment_generation = 0
             self._worker_state_info = None
-            self._re_run_list = []
+            self._re_run_snapshot = {"item_uid": None, "run_list": []}
             self._re_run_list_uid = "run-list-uid-1"
             self._running_task_uid = None
             self._re_pause_pending = False

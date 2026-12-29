@@ -276,7 +276,7 @@ class RunEngineManager(Process):
         self._queue_autostart_event = None
 
         self._exec_loop_deactivated_event = None  # Used to defer manager status change
-        self._re_run_list = []
+        self._re_run_snapshot = {"item_uid": None, "run_list": []}
         self._re_run_list_uid = _generate_uid()
 
         self._loop = None
@@ -809,9 +809,10 @@ class RunEngineManager(Process):
         All cleanup steps are attempted even if some of them fail. RE Manager is switched to
         'idle' state in all cases. The exception raised by the first failed step is re-raised.
         """
-        item_running = self._plan_queue.is_item_running()
-        # The run list is expected to contain only the runs of the currently running plan.
-        run_list = self._re_run_list if item_running else []
+        running_item = self._plan_queue.get_running_item_info()
+        snapshot = self._re_run_snapshot
+        same_item = running_item and snapshot["item_uid"] == running_item["item_uid"]
+        run_list = snapshot["run_list"] if same_item else []
         run_uids = [_["uid"] for _ in run_list]
         scan_ids = [_["scan_id"] for _ in run_list]
 
@@ -820,9 +821,8 @@ class RunEngineManager(Process):
         self._worker_state_info = None
         self._running_task_uid = None
         self._re_pause_pending = False
-        if self._re_run_list:
-            # The runs of the terminated plan are no longer active
-            self._re_run_list = []
+        if snapshot["item_uid"] is not None or snapshot["run_list"]:
+            self._re_run_snapshot = {"item_uid": None, "run_list": []}
             self._re_run_list_uid = _generate_uid()
 
         async def item_stopped():
@@ -832,7 +832,7 @@ class RunEngineManager(Process):
             )
 
         steps = []
-        if item_running:
+        if running_item:
             steps.append(self._autostart_disable)
         steps.append(self._queue_stop_deactivate)
         if clear_running_tasks:
@@ -1141,7 +1141,7 @@ class RunEngineManager(Process):
                         self._loop.create_task(self._process_plan_report())
 
                     if ws["run_list_updated"]:
-                        self._loop.create_task(self._download_run_list())
+                        self._loop.create_task(self._download_run_list(self._environment_generation))
 
                 if update_status:
                     self._status_update()
@@ -1320,18 +1320,21 @@ class RunEngineManager(Process):
         if coro:
             await coro()
 
-    async def _download_run_list(self):
+    async def _download_run_list(self, env_generation):
         """
         Download the list of currently available runs when it is updated by the worker
         """
-        # Read report first
+        if self._is_environment_lost(env_generation):
+            return
         run_list, err_msg = await self._worker_request_run_list()
+        if self._is_environment_lost(env_generation):
+            return
         if run_list is None:
             # TODO: this would typically mean a bug (communication error). Probably more
             #       complicated processing is needed
             logger.error("Failed to download plan report: %s.", err_msg)
         else:
-            self._re_run_list = run_list["run_list"]
+            self._re_run_snapshot = run_list
             self._re_run_list_uid = _generate_uid()
             self._status_update()
 
@@ -3805,7 +3808,7 @@ class RunEngineManager(Process):
         """
         logger.info("Returning the list of runs for the running plan ...")
 
-        success, msg, run_list, run_list_uid = True, "", [], ""
+        success, msg, run_list, run_list_uid, item_uid = True, "", [], "", None
         try:
             supported_param_names = ["option"]
             self._check_request_for_unsupported_params(request=request, param_names=supported_param_names)
@@ -3814,12 +3817,13 @@ class RunEngineManager(Process):
             available_options = ("active", "open", "closed")
 
             if option in available_options:
+                snapshot = self._re_run_snapshot
+                item_uid = snapshot.get("item_uid")
+                run_list = snapshot["run_list"]
                 if option == "open":
-                    run_list = [_ for _ in self._re_run_list if _["is_open"]]
+                    run_list = [_ for _ in run_list if _["is_open"]]
                 elif option == "closed":
-                    run_list = [_ for _ in self._re_run_list if not _["is_open"]]
-                else:
-                    run_list = self._re_run_list
+                    run_list = [_ for _ in run_list if not _["is_open"]]
                 success, msg = True, ""
             else:
                 raise ValueError(f"Option '{option}' is not supported. Available options: {available_options}")
@@ -3829,7 +3833,13 @@ class RunEngineManager(Process):
         except Exception as ex:
             success, msg = False, f"Error: {ex}"
 
-        return {"success": success, "msg": msg, "run_list": run_list, "run_list_uid": run_list_uid}
+        return {
+            "success": success,
+            "msg": msg,
+            "item_uid": item_uid,
+            "run_list": run_list,
+            "run_list_uid": run_list_uid,
+        }
 
     async def _re_metadata_handler(self, request):
         """
@@ -4386,8 +4396,9 @@ class RunEngineManager(Process):
 
             # Attempt to load the list of active runs.
             re_run_list, _ = await self._worker_request_run_list()
-            self._re_run_list = re_run_list["run_list"] if re_run_list else []
-            self._re_run_list_uid = _generate_uid()
+            if re_run_list is not None:
+                self._re_run_snapshot = re_run_list
+                self._re_run_list_uid = _generate_uid()
 
             self._worker_state_info, err_msg = await self._worker_request_state()
             if self._worker_state_info:

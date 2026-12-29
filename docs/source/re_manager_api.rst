@@ -1735,6 +1735,11 @@ Returns       **success**: *boolean*
               **msg**: *str*
                   error message in case of failure, empty string ('') otherwise.
 
+              **item_uid**: *str or None*
+                  UID of the queue item that owned the run list when it was collected, or None
+                  if unowned. The manager may already have started another item. Filtering the
+                  list does not change its owner, even when no runs match the filter.
+
               **run_list**: *list(dict)*
                   the requested list of runs, list items are dictionaries with keys 'uid' (str),
                   'scan_id' (int), 'plan_name' (str or None), 'is_open' (boolean) and

@@ -5908,6 +5908,7 @@ def test_zmq_api_re_runs_1(re_manager_pc_copy, tmp_path, test_with_manager_resta
     }
     resp2, _ = zmq_request("queue_item_add", params)
     assert resp2["success"] is True, f"resp={resp2}"
+    item_uid = resp2["item"]["item_uid"]
 
     # Open the environment
     resp3, _ = zmq_request("environment_open")
@@ -5974,6 +5975,12 @@ def test_zmq_api_re_runs_1(re_manager_pc_copy, tmp_path, test_with_manager_resta
             resp_run_list3, _ = zmq_request("re_runs", params={"option": "open"})
             resp_run_list4, _ = zmq_request("re_runs", params={"option": "closed"})
             full_list = resp_run_list1["run_list"]
+            if not full_list and n_last_state == -1:
+                # An initial empty snapshot is not the final, cleared list.
+                continue
+            if full_list:
+                for response in (resp_run_list1, resp_run_list2, resp_run_list3, resp_run_list4):
+                    assert response["item_uid"] == item_uid
             assert resp_run_list2["run_list"] == full_list
             assert resp_run_list3["run_list"] == [_ for _ in full_list if _["is_open"]]
             assert resp_run_list4["run_list"] == [_ for _ in full_list if not _["is_open"]]
@@ -6016,6 +6023,7 @@ def test_zmq_api_re_runs_1(re_manager_pc_copy, tmp_path, test_with_manager_resta
     assert resp5b["success"] is True
     assert resp5b["msg"] == ""
     assert resp5b["run_list"] == []
+    assert resp5b["item_uid"] is None
 
     # Make sure that history contains correct data.
     resp5b, _ = zmq_request("history_get")

@@ -1,13 +1,54 @@
+import asyncio
 import uuid
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from bluesky_queueserver.manager.manager import MState, RunEngineManager
 from bluesky_queueserver.manager.plan_monitoring import CallbackRegisterRun, RunList, WatcherStreamManager
 from bluesky_queueserver.manager.profile_ops import (
     get_default_startup_dir,
     load_profile_collection,
     load_script_into_existing_nspace,
 )
+from bluesky_queueserver.manager.worker import RunEngineWorker
+
+
+def test_re_runs_cached_snapshot_keeps_original_owner():
+    worker = RunEngineWorker.__new__(RunEngineWorker)
+    runs = worker._active_run_list = RunList()
+    runs.enable(item_uid="A")
+    runs.add_run(uid="run-A", scan_id=1, plan_name="count")
+    runs.set_run_closed(uid="run-A", exit_status="success")
+    # Worker status can advance before the manager has fetched the previous collection.
+    worker._running_plan_info = {"item_uid": "B"}
+    manager = RunEngineManager.__new__(RunEngineManager)
+    manager._environment_generation = 0
+    manager._environment_exists = True
+    manager._manager_state = MState.EXECUTING_QUEUE
+    manager._worker_request_run_list = AsyncMock(return_value=(worker._request_run_list_handler(), ""))
+    manager._status_update = Mock()
+    asyncio.run(manager._download_run_list(0))
+
+    runs.clear(disable=True)
+    runs.add_run(uid="unmanaged", scan_id=2, plan_name="count")
+    assert worker._request_run_list_handler() == {"item_uid": None, "run_list": []}
+    runs.enable(item_uid="B")
+    assert runs.is_changed()
+    assert worker._request_run_list_handler() == {"item_uid": "B", "run_list": []}
+    runs.add_run(uid="run-B", scan_id=3, plan_name="count")
+    manager._worker_state_info = {"running_item_uid": "B"}
+    for option, expected in [("active", ["run-A"]), ("open", []), ("closed", ["run-A"])]:
+        response = asyncio.run(manager._re_runs_handler({"option": option}))
+        assert response["success"], response["msg"]
+        assert response["item_uid"] == "A"
+        assert [run["uid"] for run in response["run_list"]] == expected
+
+    manager._worker_request_run_list.return_value = worker._request_run_list_handler(), ""
+    asyncio.run(manager._download_run_list(0))
+    response = asyncio.run(manager._re_runs_handler({}))
+    assert response["item_uid"] == "B"
+    assert [run["uid"] for run in response["run_list"]] == ["run-B"]
 
 
 def test_RunList_1():
@@ -29,7 +70,7 @@ def test_RunList_1():
     assert run_list.is_changed() is False
     assert run_list.get_run_list() == []
 
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
 
     # Add one object
     run_list.add_run(uid=uids[0], scan_id=scan_ids[0], plan_name=plan_names[0])
@@ -82,7 +123,7 @@ def test_RunList_2():
     assert run_list.get_run_list() == []
 
     assert run_list.is_enabled() is False
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     assert run_list.is_enabled() is True
 
     # List is enabled, add one run
@@ -131,7 +172,7 @@ def test_CallbackRegisterRun_1(scan_id):
     Basic test: ``CallbackRegisterRun`` class.
     """
     run_list = RunList()
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     cb = CallbackRegisterRun(run_list=run_list)
     uid = str(uuid.uuid4())
 
@@ -164,7 +205,7 @@ def test_CallbackRegisterRun_2(plan_name, plan_name_expected):
     Non-string values are converted to ``str`` (or set to ``None`` if conversion fails).
     """
     run_list = RunList()
-    run_list.enable()
+    run_list.enable(item_uid="item-1")
     cb = CallbackRegisterRun(run_list=run_list)
     uid = str(uuid.uuid4())
 

@@ -76,6 +76,12 @@ based on the respective set of permissions. Plan validation includes the followi
     The names are replaced by the respective objects from RE Worker namespace before
     the parameters are passed to the plan.
 
+For :ref:`plans decorated with plan_contract <plan_input_schema>`, the manager
+checks plan access and the call signature at admission. The worker validates
+argument values and resolves device names. Thus a well-formed call can enter
+the queue and still fail before execution. In saved descriptions,
+``properties.is_plan_contract`` identifies these plans, not ``input_schema`` alone.
+
 Each plan is validated at least twice: at the time the plan is submitted to the Queue Server and
 directly before execution. Validation is also run each time plan parameters are modified
 (see :ref:`queue_item_update <method_queue_item_update>` 0MQ API). Third party Python applications
@@ -84,11 +90,8 @@ may perform validation before sending the plan to the queue by calling ``validat
 
 .. note::
 
-  Once a plan is successfully submitted to the queue, it is expected to successfully pass
-  the second validation immediately before it is set for execution. Nevertheless, if
-  the lists of existing plans and devices or user group permissions are modified between
-  the time when the plan was added to the queue and the time the plan is set for execution,
-  the second validation may fail.
+  Changes to the available plans, devices, or permissions after admission may
+  cause a queued plan to fail validation when it is ready to run.
 
 .. _plan_validation_api:
 
